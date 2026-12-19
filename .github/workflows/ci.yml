@@ -1,4 +1,4 @@
-name: ETL CI Check
+name: ETL CI/CD Pipeline
 
 on:
   pull_request:
@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    name: Unit Tests & Sample E2E Check
+  ci:
+    name: CI - Unit Tests & Syntax Check
     runs-on: ubuntu-latest
 
     steps:
@@ -21,8 +21,54 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check Python syntax
+        run: python3 -m py_compile clean_orders.py sdk_etl_monitor.py
+
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Run sample CSV end-to-end check
         run: python3 clean_orders.py
+
+  cd:
+    name: CD - Build & Publish Release Artifact
+    needs: ci
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build release package & GMV snapshot
+        run: |
+          mkdir -p dist
+          python3 -c "import json; from clean_orders import clean_orders, load_csv, summarize_daily_gmv; rows = clean_orders(load_csv('data/sample_orders.csv')); open('dist/gmv_snapshot.json', 'w', encoding='utf-8').write(json.dumps({'valid_orders': len(rows), 'daily_gmv': summarize_daily_gmv(rows)}, ensure_ascii=False, indent=2))"
+          tar -czf dist/etl-orders-release.tar.gz clean_orders.py sdk_etl_monitor.py data/sample_orders.csv dist/gmv_snapshot.json
+          ls -lh dist/
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: etl-orders-release
+          path: dist/
+
+      - name: Write deployment summary
+        run: |
+          {
+            echo "## 🚀 ETL CD 发布成功"
+            echo ""
+            echo "- **触发分支**：\`${GITHUB_REF_NAME}\`"
+            echo "- **提交 SHA**：\`${GITHUB_SHA}\`"
+            echo "- **发布产物**：\`etl-orders-release.tar.gz\` + \`gmv_snapshot.json\`（可在页面下方 Artifacts 直接下载）"
+            echo ""
+            echo "### 样例 GMV 快照"
+            echo '```json'
+            cat dist/gmv_snapshot.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
