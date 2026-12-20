@@ -22,7 +22,7 @@ jobs:
           python-version: "3.11"
 
       - name: Check Python syntax
-        run: python3 -m py_compile clean_orders.py sdk_etl_monitor.py
+        run: python3 -m py_compile clean_orders.py sdk_etl_monitor.py warehouse_db.py sdk_text2sql_agent.py
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
