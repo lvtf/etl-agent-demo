@@ -22,7 +22,7 @@ jobs:
           python-version: "3.11"
 
       - name: Check Python syntax
-        run: python3 -m py_compile clean_orders.py sdk_etl_monitor.py warehouse_db.py sdk_text2sql_agent.py
+        run: python3 -m py_compile clean_orders.py sdk_etl_monitor.py warehouse_db.py sdk_text2sql_agent.py feishu_adapter.py api_text2sql_server.py feishu_bot_ws.py
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
@@ -49,7 +49,7 @@ jobs:
         run: |
           mkdir -p dist
           python3 -c "import json; from clean_orders import clean_orders, load_csv, summarize_daily_gmv; rows = clean_orders(load_csv('data/sample_orders.csv')); open('dist/gmv_snapshot.json', 'w', encoding='utf-8').write(json.dumps({'valid_orders': len(rows), 'daily_gmv': summarize_daily_gmv(rows)}, ensure_ascii=False, indent=2))"
-          tar -czf dist/etl-orders-release.tar.gz clean_orders.py sdk_etl_monitor.py data/sample_orders.csv dist/gmv_snapshot.json
+          tar -czf dist/etl-orders-release.tar.gz clean_orders.py sdk_etl_monitor.py warehouse_db.py sdk_text2sql_agent.py feishu_adapter.py api_text2sql_server.py feishu_bot_ws.py docs/metrics_catalog.md data/sample_orders.csv dist/gmv_snapshot.json
           ls -lh dist/
 
       - name: Upload release artifact
