@@ -49,6 +49,15 @@ def build_da_agent_card(
         "owner_team": "Data Analytics (数分团队)",
         "url": base_url.rstrip("/"),
         "description": "面向业务与管理层提供指标拆解与经营复盘；查数前必须先跨服务调用上游数开 Agent 校验数据可信度。",
+        "skills": [
+            {
+                "id": "business_review",
+                "name": "数仓指标归因与跨服务经营复盘",
+                "endpoint": "/api/review",
+                "method": "POST",
+                "output_schema": "a2a.da_review.v1",
+            }
+        ],
         "upstream_agents": [
             {
                 "name": "de-etl-quality-agent",
