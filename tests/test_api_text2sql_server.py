@@ -4,7 +4,14 @@ import unittest
 from pathlib import Path
 from typing import Any, Dict, List
 
-from feishu_adapter import build_feishu_card_reply, clean_feishu_text, parse_feishu_webhook
+from feishu_adapter import (
+    build_feishu_card_reply,
+    classify_business_intent,
+    clean_feishu_text,
+    parse_feishu_webhook,
+    route_de_ops_command,
+    route_feishu_command,
+)
 from warehouse_db import init_warehouse_db
 
 try:
@@ -120,6 +127,45 @@ class TestFeishuAdapter(unittest.TestCase):
         self.assertIn("1000.50 元", elements[0]["content"])
         self.assertNotIn("&nbsp;", elements[0]["content"])
         self.assertIn("read_metrics_catalog -> query_warehouse_sql", elements[2]["content"])
+
+    def test_route_feishu_command(self) -> None:
+        self.assertEqual(route_feishu_command("重置会话"), {"action": "reset"})
+        self.assertEqual(route_feishu_command("/help"), {"action": "help"})
+        self.assertEqual(
+            route_feishu_command("晨会巡检"),
+            {"action": "morning_ops", "focus_date": "2026-12-19"},
+        )
+        self.assertEqual(
+            route_feishu_command("@_user_1 /ops 2026-12-18"),
+            {"action": "morning_ops", "focus_date": "2026-12-18"},
+        )
+        a2a_default = route_feishu_command("业务复盘")
+        self.assertEqual(a2a_default["action"], "a2a_review")
+        self.assertEqual(a2a_default["focus_date"], "2026-12-19")
+        a2a_custom = route_feishu_command("@_user_1 /a2a 2026-12-18 渠道波动原因")
+        self.assertEqual(a2a_custom["action"], "a2a_review")
+        self.assertEqual(a2a_custom["focus_date"], "2026-12-18")
+        self.assertIn("渠道波动原因", a2a_custom["question"])
+        self.assertEqual(
+            route_feishu_command("昨天 GMV 是多少")["action"],
+            "ask",
+        )
+        # 自然语言自动意图分流：无需用户背 /a2a 指令
+        auto_a2a = route_feishu_command("帮我看看 2026-12-19 的大盘数据准不准，有没有异常")
+        self.assertEqual(auto_a2a["action"], "a2a_review")
+        self.assertEqual(auto_a2a["focus_date"], "2026-12-19")
+        self.assertIn("intent_router", auto_a2a["routed_by"])
+
+        intent_sql = classify_business_intent("按渠道拆一下昨天的成交额")
+        self.assertEqual(intent_sql["intent"], "simple_sql")
+
+    def test_route_de_ops_command(self) -> None:
+        self.assertEqual(route_de_ops_command("帮助")["action"], "help")
+        self.assertEqual(route_de_ops_command("健康")["action"], "health")
+        self.assertEqual(route_de_ops_command("看明细")["action"], "dirty_rows")
+        audit = route_de_ops_command("@_user_1 质检 2026-12-18")
+        self.assertEqual(audit["action"], "audit")
+        self.assertEqual(audit["focus_date"], "2026-12-18")
 
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI 未安装在当前 Python 环境中（在 .venv 中运行完整 HTTP 测试）")
