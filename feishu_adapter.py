@@ -12,12 +12,133 @@ import re
 from typing import Any, Dict, List
 
 _MENTION_PATTERN = re.compile(r"@_user_\d+\s*")
+_DATE_PATTERN = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_A2A_INTENT_KEYWORDS = (
+    "复盘",
+    "归因",
+    "可信",
+    "准不准",
+    "准确吗",
+    "数据质量",
+    "质量风险",
+    "脏数据",
+    "有没有异常",
+    "有无异常",
+    "上游",
+    "etl",
+)
 
 
 def clean_feishu_text(raw_text: str) -> str:
     """移除飞书群聊消息中类似 `@_user_1` 的 @机器人 占位符并裁剪空白。"""
     cleaned = _MENTION_PATTERN.sub("", raw_text or "")
     return cleaned.strip()
+
+
+def classify_business_intent(text: str, default_date: str = "2026-12-19") -> Dict[str, Any]:
+    """业务群 Bot 1 轻量意图分类器：无需用户背指令，自动区分简单取数与跨服务 A2A 联合复盘。"""
+    cleaned = clean_feishu_text(text)
+    lowered = cleaned.lower()
+    date_match = _DATE_PATTERN.search(cleaned)
+    focus_date = date_match.group(1) if date_match else default_date
+
+    matched = [kw for kw in _A2A_INTENT_KEYWORDS if kw in lowered]
+    if matched:
+        return {
+            "intent": "a2a_review",
+            "focus_date": focus_date,
+            "question": cleaned,
+            "matched_signals": matched,
+        }
+    return {
+        "intent": "simple_sql",
+        "focus_date": focus_date,
+        "question": cleaned,
+        "matched_signals": [],
+    }
+
+
+def route_feishu_command(text: str, default_date: str = "2026-12-19") -> Dict[str, Any]:
+    """将业务群 Bot 1 文本路由到对应后端能力（支持显式指令 + 自然语言自动意图分流）。
+
+    支持路由:
+        - reset: /reset | reset | 重置 | 重置会话
+        - help: /help | help | 帮助
+        - morning_ops: /ops | 晨会巡检 | 巡检（同进程 3-Agent 晨会巡检）
+        - a2a_review: /a2a | 业务复盘 | 或自然语言命中复盘/数据质量/可信度意图（跨服务 :8002 ⇄ :8001）
+        - ask: 常规单指标/多维 SQL 取数（Text-to-SQL 秒回）
+    """
+    cleaned = clean_feishu_text(text)
+    lowered = cleaned.lower()
+
+    if lowered in {"/reset", "reset", "重置", "重置会话"}:
+        return {"action": "reset"}
+
+    if lowered in {"/help", "help", "帮助", "?"}:
+        return {"action": "help"}
+
+    if (
+        lowered == "/ops"
+        or lowered.startswith("/ops ")
+        or cleaned.startswith("晨会巡检")
+        or cleaned.startswith("巡检")
+    ):
+        date_match = _DATE_PATTERN.search(cleaned)
+        focus_date = date_match.group(1) if date_match else default_date
+        return {"action": "morning_ops", "focus_date": focus_date}
+
+    if (
+        lowered == "/a2a"
+        or lowered.startswith("/a2a ")
+        or lowered.startswith("a2a复盘")
+        or cleaned.startswith("业务复盘")
+    ):
+        date_match = _DATE_PATTERN.search(cleaned)
+        focus_date = date_match.group(1) if date_match else default_date
+        question = cleaned
+        for prefix in ("/a2a", "/A2A", "a2a复盘", "A2A复盘", "业务复盘"):
+            if question.startswith(prefix):
+                question = question[len(prefix) :].strip()
+                break
+        if not question or question == focus_date:
+            question = f"帮我复盘 {focus_date} 的业务表现，按渠道拆解并确认上游数据质量是否可信"
+        return {
+            "action": "a2a_review",
+            "focus_date": focus_date,
+            "question": question,
+            "routed_by": "explicit_command",
+        }
+
+    # 自然语言自动意图识别（业务同学说人话即可，不用记 /a2a 命令）
+    classified = classify_business_intent(cleaned, default_date=default_date)
+    if classified["intent"] == "a2a_review":
+        return {
+            "action": "a2a_review",
+            "focus_date": classified["focus_date"],
+            "question": classified["question"],
+            "routed_by": f"intent_router({','.join(classified['matched_signals'])})",
+        }
+
+    return {"action": "ask", "question": cleaned, "routed_by": "intent_router(simple_sql)"}
+
+
+def route_de_ops_command(text: str, default_date: str = "2026-12-19") -> Dict[str, Any]:
+    """数开内部值班群 Bot 2 专属指令路由（仅面向数开团队，直连上游 :8001 服务）。"""
+    cleaned = clean_feishu_text(text)
+    lowered = cleaned.lower()
+    date_match = _DATE_PATTERN.search(cleaned)
+    focus_date = date_match.group(1) if date_match else default_date
+
+    if lowered in {"/help", "help", "帮助", "?"}:
+        return {"action": "help"}
+
+    if lowered in {"/health", "health", "健康", "状态", "名片", "/card"}:
+        return {"action": "health"}
+
+    if any(kw in lowered for kw in ("明细", "脏订单", "dirty", "/dirty")):
+        return {"action": "dirty_rows", "focus_date": focus_date}
+
+    return {"action": "audit", "focus_date": focus_date, "raw_text": cleaned}
 
 
 def parse_feishu_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
