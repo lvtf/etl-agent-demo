@@ -1,44 +1,66 @@
-"""上游服务（数开团队维护）: ETL 数据质量审计 Agent 微服务（A2A Provider, 默认端口 8001）。
+"""DE 数开子 Agent 服务（FastAPI HTTP :8001 + 内嵌 DE 飞书长连接机器人）。
 
-模拟真实跨团队分工:
-    - 本服务完全由「数开同学」独立开发、迭代与部署；
-    - 只拥有 ETL 样例数据（data/sample_orders.csv）与清洗脚本（clean_orders.py）的只读权限；
-    - 对外暴露标准 A2A 协议接口:
-        - GET  /.well-known/agent.json   (Agent Card 能力名片)
-        - GET  /health                   (健康检查)
-        - POST /a2a/etl_audit            (接收下游数分服务的质检请求，返回 a2a.etl_audit.v1 强契约 JSON)
+职责与定位:
+    - 完全独立的数开子 Agent，不依赖其他服务；
+    - 只拥有上游订单样例文件（data/sample_orders.csv）与清洗脚本（clean_orders.py）的只读权限；
+    - 默认使用 Antigravity ACP (`agy acp`) 高阶模型，自动加载项目 `.env`；
+    - 对外暴露普通 HTTP 接口（供内嵌 DE 飞书机器人与 `:8000` 个人总控小秘书调用）:
+        - GET  /health                          健康检查、当前模型与飞书机器人挂载状态
+        - POST /api/chat                        多轮自由对话（日常聊天 / 清洗规则解读 / ETL 脏数据排查）
+        - POST /api/sessions/{session_id}/reset 重置对话上下文
+        - POST /api/model                       热切换高阶模型
 
-启动方式（终端 1）:
-    export GEMINI_API_KEY="你的Key"
+启动方式:
     .venv/bin/python de_agent_service.py
 """
 
 import asyncio
-import os
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from a2a_contract import build_de_agent_card, parse_de_audit_contract
+from acp_agent_backend import (
+    DEFAULT_ACP_MODEL,
+    PROJECT_ROOT,
+    configure_proxy_env,
+    create_unified_agent,
+    find_agy_binary,
+    normalize_model_name,
+    resolve_agent_backend,
+)
 from clean_orders import clean_orders, load_csv
-from sdk_text2sql_agent import PROJECT_ROOT, configure_proxy_env
 
-DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite"
+DEFAULT_MODEL_NAME = DEFAULT_ACP_MODEL
 SAMPLE_CSV_PATH = PROJECT_ROOT / "data" / "sample_orders.csv"
 CLEAN_ORDERS_PATH = PROJECT_ROOT / "clean_orders.py"
 DIRTY_RATE_THRESHOLD = 0.30
 
 
-class EtlAuditRequest(BaseModel):
-    focus_date: str = Field(default="2026-12-19", min_length=1, description="待审计的业务批次日期")
-    caller: str = Field(default="unknown-caller", description="下游调用方 Agent 名称")
+class DEChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, description="发给 DE 助手的自然语言消息")
+    session_id: str = Field(default="feishu-de-default", min_length=1, description="多轮会话隔离 ID")
+
+
+class SetModelRequest(BaseModel):
+    model: str = Field(..., min_length=1, description="目标高阶模型 ID 或快捷别名")
+
+
+@dataclass
+class _ChatSession:
+    session_id: str
+    agent: Any
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    trace_sink: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def compute_deterministic_etl_metrics(csv_path: Path = SAMPLE_CSV_PATH) -> Dict[str, Any]:
-    """计算确定性 ETL 清洗统计与脏订单明细。"""
+    """计算确定性 ETL 清洗统计与脏订单明细（0 Token）。"""
     raw_rows = load_csv(csv_path)
     cleaned_rows = clean_orders(raw_rows)
     valid_ids = {str(r["order_id"]) for r in cleaned_rows}
@@ -57,148 +79,218 @@ def compute_deterministic_etl_metrics(csv_path: Path = SAMPLE_CSV_PATH) -> Dict[
     }
 
 
-class DEAuditAgentRunner:
-    """封装上游数开只读 Agent 的生命周期、串行锁与轨迹采集。"""
-
-    def __init__(self, model_name: Optional[str] = None) -> None:
-        self.model_name = model_name or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL_NAME)
-        self._lock = asyncio.Lock()
-        self._agent: Optional[Any] = None
-        self._trace_sink: List[Dict[str, Any]] = []
-
-    async def _ensure_agent(self) -> Any:
-        if self._agent is not None:
-            return self._agent
-
-        if not os.environ.get("GEMINI_API_KEY"):
-            raise RuntimeError("上游数开服务未配置 GEMINI_API_KEY，请先 export 后重启。")
-
-        configure_proxy_env()
-        from google.antigravity import Agent, CapabilitiesConfig, LocalAgentConfig
-
-        trace_sink = self._trace_sink
-
-        def de_inspect_dirty_rows() -> Dict[str, Any]:
-            """检查上游订单样例文件 data/sample_orders.csv 的脏数据占比与异常明细。"""
-            metrics = compute_deterministic_etl_metrics()
-            print(
-                f"  [数开 Agent :8001] <<< [Tool Result] de_inspect_dirty_rows -> "
-                f"total={metrics['total_rows']}, dirty={metrics['dirty_rows_count']} ({metrics['dirty_rate']:.1%})",
-                flush=True,
-            )
-            trace_sink.append(
-                {
-                    "step": len(trace_sink) + 1,
-                    "service": "de-etl-quality-agent (:8001)",
-                    "tool": "de_inspect_dirty_rows",
-                    "args": {},
-                    "result_summary": f"dirty={metrics['dirty_rows_count']}/{metrics['total_rows']} ({metrics['dirty_rate']:.1%})",
-                }
-            )
-            return metrics
-
-        def de_read_clean_orders_code() -> Dict[str, Any]:
-            """只读查看清洗脚本 clean_orders.py 的过滤规则源码。"""
-            code = CLEAN_ORDERS_PATH.read_text(encoding="utf-8")
-            print(
-                f"  [数开 Agent :8001] <<< [Tool Result] de_read_clean_orders_code -> 读取 {len(code)} 字符",
-                flush=True,
-            )
-            trace_sink.append(
-                {
-                    "step": len(trace_sink) + 1,
-                    "service": "de-etl-quality-agent (:8001)",
-                    "tool": "de_read_clean_orders_code",
-                    "args": {},
-                    "result_summary": f"已读取 clean_orders.py ({len(code)} 字符)",
-                }
-            )
-            return {"ok": True, "path": "clean_orders.py", "content": code}
-
-        config = LocalAgentConfig(
-            model=self.model_name,
-            system_instructions=(
-                "你是数开团队（DE）维护的「ETL 数据质量审计 Agent」，通过 A2A 接口为下游数分团队提供批次数据可信度判定。\n"
-                "必须严格按以下步骤执行：\n"
-                "1. 调用 `de_inspect_dirty_rows` 检查脏数据占比与具体异常订单；\n"
-                "2. 调用 `de_read_clean_orders_code` 确认清洗逻辑是否已安全拦截负金额/空金额/0 元订单；\n"
-                "3. 综合判断：\n"
-                "   - 若脏数据率 > 30% 但清洗脚本已正确拦截且不影响最终下游净 GMV，设 `etl_status='WARN'`, `gmv_usable=true`；\n"
-                "   - 若脏数据率 <= 30%，设 `etl_status='OK'`, `gmv_usable=true`；\n"
-                "   - 若清洗规则失效会导致严重污染，设 `etl_status='BLOCK'`, `gmv_usable=false`。\n"
-                "4. 最终回复**必须且只能输出纯 JSON 对象**，格式：\n"
-                '   {"etl_status": "WARN", "gmv_usable": true, "summary": "简洁中文质检结论", "recommendations": ["建议1", "建议2"]}'
-            ),
-            workspaces=[str(PROJECT_ROOT)],
-            capabilities=CapabilitiesConfig(enable_subagents=False, enabled_tools=[]),
-            tools=[de_inspect_dirty_rows, de_read_clean_orders_code],
+def _build_de_readonly_tools(trace_sink: List[Dict[str, Any]]) -> List[Any]:
+    def de_inspect_dirty_rows() -> Dict[str, Any]:
+        """检查上游订单样例文件 data/sample_orders.csv 的脏数据占比与异常明细。"""
+        metrics = compute_deterministic_etl_metrics()
+        print(
+            f"  [DE Agent :8001] <<< [Tool Result] de_inspect_dirty_rows -> "
+            f"total={metrics['total_rows']}, dirty={metrics['dirty_rows_count']} ({metrics['dirty_rate']:.1%})",
+            flush=True,
         )
-        agent = Agent(config)
-        await agent.__aenter__()
-        self._agent = agent
-        return agent
+        trace_sink.append(
+            {
+                "step": len(trace_sink) + 1,
+                "tool": "de_inspect_dirty_rows",
+                "args": {},
+                "result_summary": f"dirty={metrics['dirty_rows_count']}/{metrics['total_rows']} ({metrics['dirty_rate']:.1%})",
+            }
+        )
+        return metrics
 
-    async def audit(self, focus_date: str, caller: str) -> Dict[str, Any]:
-        from google.antigravity.types import Text, ToolCall
+    def de_read_clean_orders_code() -> Dict[str, Any]:
+        """只读查看清洗脚本 clean_orders.py 的过滤规则源码。"""
+        code = CLEAN_ORDERS_PATH.read_text(encoding="utf-8")
+        print(
+            f"  [DE Agent :8001] <<< [Tool Result] de_read_clean_orders_code -> 读取 {len(code)} 字符",
+            flush=True,
+        )
+        trace_sink.append(
+            {
+                "step": len(trace_sink) + 1,
+                "tool": "de_read_clean_orders_code",
+                "args": {},
+                "result_summary": f"已读取 clean_orders.py ({len(code)} 字符)",
+            }
+        )
+        return {"ok": True, "path": "clean_orders.py", "content": code}
 
-        async with self._lock:
+    return [de_inspect_dirty_rows, de_read_clean_orders_code]
+
+
+class DEAgentRunner:
+    """封装独立 DE 子 Agent 的多轮会话管理、只读工具与高阶模型热切换。"""
+
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        backend: Optional[str] = None,
+    ) -> None:
+        self.backend = resolve_agent_backend(backend)
+        self.model_name = normalize_model_name(model_name, self.backend)
+        self._chat_sessions: Dict[str, _ChatSession] = {}
+        self._chat_lock = asyncio.Lock()
+
+    async def set_model(self, model_name: str) -> str:
+        normalized = normalize_model_name(model_name, self.backend)
+        self.model_name = normalized
+        async with self._chat_lock:
+            sessions = list(self._chat_sessions.values())
+        for sess in sessions:
+            async with sess.lock:
+                if hasattr(sess.agent, "set_model"):
+                    await sess.agent.set_model(normalized)
+        return normalized
+
+    async def _get_or_create_chat_session(self, session_id: str) -> _ChatSession:
+        async with self._chat_lock:
+            existing = self._chat_sessions.get(session_id)
+            if existing is not None:
+                return existing
+
+            configure_proxy_env()
+            trace_sink: List[Dict[str, Any]] = []
+            tools = _build_de_readonly_tools(trace_sink)
+
+            def _log_tool_call(name: str, args: Dict[str, Any]) -> None:
+                print(f"  [DE Agent :8001] >>> [Action / Tool Call] {name}({args})", flush=True)
+
+            agent = create_unified_agent(
+                system_instructions=(
+                    "你是数开团队（DE）的智能助手，运行在 Antigravity ACP 高阶模型之上。\n"
+                    "交互原则：\n"
+                    "1. 当用户日常打招呼（如「你好」）、询问你的模型/能力、或咨询通用数仓/ETL/SQL/调度知识时，"
+                    "直接用简洁友好的中文自然回答，**不要**无故调用质检工具；\n"
+                    "2. 当用户要求检查数据质量、排查脏订单、或查看清洗规则 `clean_orders.py` 时，"
+                    "按需调用只读工具 `de_inspect_dirty_rows` 和 `de_read_clean_orders_code`，基于真实数据给出清晰诊断与建议；\n"
+                    "3. 你拥有只读权限，严禁修改任何文件或执行写操作。"
+                ),
+                cwd=PROJECT_ROOT,
+                tools=tools,
+                model_name=self.model_name,
+                backend=self.backend,
+                mcp_server_name="etl_de_tools",
+                readonly_guard=True,
+                on_tool_call=_log_tool_call,
+            )
+            await agent.__aenter__()
+            sess = _ChatSession(session_id=session_id, agent=agent, trace_sink=trace_sink)
+            self._chat_sessions[session_id] = sess
+            return sess
+
+    async def chat(self, message: str, session_id: str = "feishu-de-default") -> Dict[str, Any]:
+        sess = await self._get_or_create_chat_session(session_id)
+        async with sess.lock:
             print(
-                f"\n📨 [上游数开服务 :8001] 收到来自 `{caller}` 的 A2A 质检请求 (focus_date={focus_date})",
+                f"\n💬 [DE 服务 :8001] session={session_id} | backend={self.backend} | "
+                f"model={self.model_name} | message={message}",
                 flush=True,
             )
-            self._trace_sink.clear()
-            deterministic_metrics = compute_deterministic_etl_metrics()
-            agent = await self._ensure_agent()
+            sess.trace_sink.clear()
+            result = await sess.agent.ask(message)
+            return {
+                "ok": True,
+                "session_id": session_id,
+                "message": message,
+                "answer": result.text,
+                "trace": list(sess.trace_sink),
+                "tokens": result.total_tokens,
+                "model": result.model or self.model_name,
+                "backend": result.backend or self.backend,
+            }
 
-            prompt = (
-                f"下游服务 `{caller}` 请求审计 `{focus_date}` 批次的 ETL 订单清洗质量。\n"
-                "请先调工具检查脏数据明细与 clean_orders.py 源码，然后严格按约定 JSON 契约输出判定结果。"
-            )
-            response = await agent.chat(prompt)
-            parts: List[str] = []
-            async for chunk in response.chunks:
-                if isinstance(chunk, ToolCall):
-                    print(
-                        f"  [数开 Agent :8001] >>> [Action / Tool Call] {chunk.name}({chunk.args})",
-                        flush=True,
-                    )
-                elif isinstance(chunk, Text):
-                    parts.append(chunk.text)
-
-            raw_text = "".join(parts).strip()
-            contract = parse_de_audit_contract(
-                raw_text=raw_text,
-                focus_date=focus_date,
-                deterministic_metrics=deterministic_metrics,
-            )
-            tokens = 0
-            if response.usage_metadata is not None:
-                tokens = int(getattr(response.usage_metadata, "total_token_count", 0) or 0)
-
-            contract["caller"] = caller
-            contract["trace"] = list(self._trace_sink)
-            contract["tokens"] = tokens
-            print(
-                f"📤 [上游数开服务 :8001] 返回 A2A 契约: status={contract['etl_status']}, "
-                f"gmv_usable={contract['gmv_usable']}, dirty_rate={contract['dirty_rate']:.1%}, tokens={tokens}\n",
-                flush=True,
-            )
-            return contract
+    async def reset_session(self, session_id: str) -> bool:
+        async with self._chat_lock:
+            sess = self._chat_sessions.pop(session_id, None)
+        if sess is None:
+            return False
+        async with sess.lock:
+            await sess.agent.__aexit__(None, None, None)
+        return True
 
     async def close(self) -> None:
-        async with self._lock:
-            if self._agent is not None:
-                try:
-                    await self._agent.__aexit__(None, None, None)
-                finally:
-                    self._agent = None
+        async with self._chat_lock:
+            sessions = list(self._chat_sessions.values())
+            self._chat_sessions.clear()
+        for sess in sessions:
+            try:
+                async with sess.lock:
+                    await sess.agent.__aexit__(None, None, None)
+            except Exception:
+                pass
 
 
-def create_de_app(
-    runner: Optional[Any] = None,
-    base_url: str = "http://127.0.0.1:8001",
-) -> FastAPI:
-    de_runner = runner if runner is not None else DEAuditAgentRunner()
+DE_WEB_UI_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DE 数开子 Agent 调试台 (:8001)</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f4f6fb; color: #1e293b; }
+    main { max-width: 820px; margin: 28px auto; padding: 0 16px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 18px; }
+    .meta { font-size: 12.5px; color: #64748b; }
+    .row { display: flex; gap: 8px; margin-top: 12px; }
+    input { flex: 1; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+    button { padding: 10px 16px; border-radius: 8px; border: 0; background: #ea580c; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.55; }
+    pre { white-space: pre-wrap; background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 8px; font-size: 13px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <h1>🛠️ DE 数开子 Agent (:8001)</h1>
+      <div class="meta" id="status">正在读取运行状态...</div>
+      <div class="row">
+        <input id="q" value="帮我检查下 sample_orders.csv 的脏数据情况和 clean_orders.py 的清洗规则" />
+        <button id="sendBtn" onclick="sendChat()">发送</button>
+      </div>
+    </div>
+    <div class="card" id="resultCard" style="display:none;">
+      <div class="meta" id="traceInfo"></div>
+      <pre id="answer"></pre>
+    </div>
+  </main>
+  <script>
+    async function loadHealth() {
+      const r = await fetch('/health');
+      const d = await r.json();
+      document.getElementById('status').textContent =
+        `引擎: ${d.backend} | 模型: ${d.model} | DE 飞书机器人: ${d.feishu_de_bot_configured ? '已挂载' : '未挂载'}`;
+    }
+    async function sendChat() {
+      const btn = document.getElementById('sendBtn');
+      const q = document.getElementById('q').value.trim();
+      if (!q) return;
+      btn.disabled = true;
+      document.getElementById('resultCard').style.display = 'block';
+      document.getElementById('answer').textContent = '思考与排查中...';
+      try {
+        const r = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({message: q, session_id: 'web-de-default'})
+        });
+        const d = await r.json();
+        document.getElementById('traceInfo').textContent =
+          `模型: ${d.model || ''} | 工具步数: ${(d.trace || []).length} | Token: ${d.tokens || 0}`;
+        document.getElementById('answer').textContent = d.answer || d.detail || JSON.stringify(d);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    loadHealth();
+  </script>
+</body>
+</html>
+"""
+
+
+def create_de_app(runner: Optional[Any] = None) -> FastAPI:
+    de_runner = runner if runner is not None else DEAgentRunner()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -207,35 +299,60 @@ def create_de_app(
             await de_runner.close()
 
     app = FastAPI(
-        title="上游数开 ETL 质检 Agent 服务 (A2A Provider)",
-        version="1.0.0",
+        title="DE 数开子 Agent 服务 (HTTP :8001 + DE Bot)",
+        version="2.0.0",
         lifespan=lifespan,
     )
 
-    @app.get("/.well-known/agent.json")
-    async def agent_card() -> Dict[str, Any]:
-        return build_de_agent_card(base_url=base_url)
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        return HTMLResponse(content=DE_WEB_UI_HTML)
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
         return {
             "status": "ok",
-            "service": "de-etl-quality-agent",
+            "service": "de-agent",
+            "display_name": "DE 数开助手 Agent",
+            "description": "负责上游 CSV 脏数据排查、clean_orders.py 清洗规则解读与数开技术对话。",
+            "backend": getattr(de_runner, "backend", resolve_agent_backend()),
             "model": getattr(de_runner, "model_name", DEFAULT_MODEL_NAME),
-            "api_key_configured": bool(os.environ.get("GEMINI_API_KEY")),
+            "acp_ready": bool(find_agy_binary()),
             "feishu_de_bot_configured": bool(
                 os.environ.get("DE_FEISHU_APP_ID") and os.environ.get("DE_FEISHU_APP_SECRET")
             ),
         }
 
-    @app.post("/a2a/etl_audit")
-    async def etl_audit(req: EtlAuditRequest) -> Dict[str, Any]:
+    @app.post("/api/model")
+    async def api_set_model(req: SetModelRequest) -> Dict[str, Any]:
+        if not hasattr(de_runner, "set_model"):
+            raise HTTPException(status_code=501, detail="当前 Runner 不支持热切换模型")
         try:
-            return await de_runner.audit(focus_date=req.focus_date, caller=req.caller)
+            new_model = await de_runner.set_model(req.model)
+            return {
+                "ok": True,
+                "service": "de-agent",
+                "backend": getattr(de_runner, "backend", resolve_agent_backend()),
+                "model": new_model,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"切换模型失败: {exc}")
+
+    @app.post("/api/chat")
+    async def api_chat(req: DEChatRequest) -> Dict[str, Any]:
+        try:
+            return await de_runner.chat(message=req.message.strip(), session_id=req.session_id)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"数开 Agent 审计失败: {exc}")
+            raise HTTPException(status_code=500, detail=f"DE 对话失败: {exc}")
+
+    @app.post("/api/sessions/{session_id}/reset")
+    async def api_reset_session(session_id: str) -> Dict[str, Any]:
+        reset = False
+        if hasattr(de_runner, "reset_session"):
+            reset = await de_runner.reset_session(session_id)
+        return {"ok": True, "session_id": session_id, "reset": reset}
 
     return app
 
@@ -245,13 +362,15 @@ app = create_de_app()
 
 if __name__ == "__main__":
     import uvicorn
+    from acp_agent_backend import load_local_dotenv
     from feishu_de_bot_ws import start_de_feishu_bot_in_background
 
+    load_local_dotenv()
     host = os.environ.get("DE_HOST", "127.0.0.1")
     port = int(os.environ.get("DE_PORT", "8001"))
     self_url = f"http://{host}:{port}"
-    print(f"🛠️  启动一体化上游【数开 ETL 质检服务 + Bot 2 飞书运维机器人】: {self_url}")
-    print(f"🪪 A2A Agent Card 名片: {self_url}/.well-known/agent.json")
-    print(f"🔌 A2A 质检接口: POST {self_url}/a2a/etl_audit")
+    app = create_de_app()
+    print(f"🛠️  启动【DE 数开子 Agent (FastAPI HTTP :8001) + DE 飞书机器人】: {self_url}")
+    print(f"💬 对话接口: POST {self_url}/api/chat | 🩺 状态接口: GET {self_url}/health")
     start_de_feishu_bot_in_background(de_url=self_url)
     uvicorn.run(app, host=host, port=port)

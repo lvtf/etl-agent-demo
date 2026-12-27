@@ -1,38 +1,32 @@
-"""Bot 2（数开内部值班群专用）: DE 运维质检飞书长连接机器人。
+"""DE 飞书长连接机器人（数开助手，默认内嵌于 de_agent_service.py :8001）。
 
-定位与权限隔离（大厂经典 2-Bot 架构）:
-    - Bot 1 (`feishu_bot_ws.py`) 只进业务群，面向运营/老板提供脱敏后的取数与复盘；
-    - Bot 2 (`feishu_de_bot_ws.py`) 只进数开内部值班群，使用独立的飞书应用凭证
-      （DE_FEISHU_APP_ID / DE_FEISHU_APP_SECRET），直连你维护的上游数开服务 :8001，
-      可查看业务群不可见的原始脏订单明细、清洗规则诊断与 Agent Card 健康状态。
-
-运行方式:
-    export DE_FEISHU_APP_ID="cli_你的第2个DE机器人AppID"
-    export DE_FEISHU_APP_SECRET="你的DE机器人AppSecret"
-    # 需先启动上游数开服务: .venv/bin/python de_agent_service.py (:8001)
-    .venv/bin/python feishu_de_bot_ws.py
+工作原理:
+    - 本模块只是「飞书接线员」（后台线程跑 WebSocket 长连接）；
+    - 收到飞书消息后毫秒级 ACK，再通过普通本机 HTTP 调用 `:8001/api/chat`；
+    - 专属读取 `.env` 中的 `DE_FEISHU_APP_ID` / `DE_FEISHU_APP_SECRET`。
 """
 
 import asyncio
 import json
 import os
 import threading
-from collections import deque
-from typing import Deque, Set
 
-from a2a_contract import (
-    build_de_ops_feishu_card,
-    call_remote_de_audit,
-    fetch_remote_agent_card,
+from acp_agent_backend import (
+    configure_feishu_and_gemini_proxy,
+    format_available_models_text,
+    http_get_json,
+    http_post_json,
+    load_local_dotenv,
+    normalize_model_name,
+    resolve_agent_backend,
 )
 from de_agent_service import compute_deterministic_etl_metrics
-from feishu_adapter import clean_feishu_text, route_de_ops_command
-from feishu_bot_ws import (
+from feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_de_command
+from feishu_da_bot_ws import (
     _BackgroundAsyncRunner,
     _MessageDeduplicator,
     _reply_card,
     _reply_text,
-    configure_feishu_and_gemini_proxy,
 )
 
 DEFAULT_DE_URL = "http://127.0.0.1:8001"
@@ -44,7 +38,6 @@ def _run_de_bot_forever(
     de_url: str,
     in_background_thread: bool = False,
 ) -> None:
-    """运行 Bot 2（数开值班群飞书长连接网关），支持前台独立运行或内嵌于 de_agent_service 后台线程。"""
     configure_feishu_and_gemini_proxy()
 
     if in_background_thread:
@@ -60,37 +53,77 @@ def _run_de_bot_forever(
     api_client = lark.Client.builder().app_id(app_id).app_secret(app_secret).build()
     bg_runner = _BackgroundAsyncRunner()
     dedup = _MessageDeduplicator()
+    target_de_url = de_url.rstrip("/")
 
-    async def handle_de_message(message_id: str, chat_id: str, text: str) -> None:
-        route = route_de_ops_command(text)
+    async def handle_de_message(message_id: str, session_id: str, text: str) -> None:
+        route = route_de_command(text)
         action = route["action"]
-        print(
-            f"\n🛠️  [Bot 2 数开值班群收到指令] chat={chat_id} | action={action} | text={text}",
-            flush=True,
-        )
+        print(f"\n🛠️  [DE 飞书收到消息] session={session_id} | action={action} | text={text}", flush=True)
+
+        if action == "reset":
+            await asyncio.to_thread(http_post_json, f"{target_de_url}/api/sessions/{session_id}/reset")
+            await asyncio.to_thread(
+                _reply_text, api_client, message_id, "✅ 已重置当前 DE 对话上下文，可以开始新提问啦！"
+            )
+            return
 
         if action == "help":
+            h = await asyncio.to_thread(http_get_json, f"{target_de_url}/health")
+            hd = h.get("data") if h.get("ok") else {}
+            cur_backend = str(hd.get("backend") or resolve_agent_backend())
+            cur_model = str(hd.get("model") or normalize_model_name(None, cur_backend))
             help_text = (
-                "🛠️ 【Bot 2 · DE 运维质检机器人】（仅数开内部值班群可见）\n"
-                "1) 全量 AI 质检诊断（调 :8001 DE Agent）：发「质检」或「巡检 2026-12-19」\n"
+                f"🛠️ 【DE 数开机器人】（引擎: `{cur_backend}` | 当前模型: `{cur_model}`）\n"
+                "支持私聊与群聊自然语言对话：\n"
+                "1) 日常对话 / 问清洗逻辑 / 查数据质量：直接说「你好」「帮我检查下脏数据情况」\n"
                 "2) 0 Token 秒看原始脏订单明细：发「看明细」或「脏订单」\n"
-                "3) 查看上游 DE 服务与 A2A 名片状态：发「健康」或「名片」"
+                "3) 查看服务状态：发「健康」\n"
+                "4) 查看/热切换高阶模型：发 `/models` 或 `/model opus`、`/model sonnet`、`/model neon-high`\n"
+                "5) 重置会话记忆：发 `/reset`"
             )
             await asyncio.to_thread(_reply_text, api_client, message_id, help_text)
             return
 
-        if action == "health":
-            probe = await asyncio.to_thread(fetch_remote_agent_card, de_url)
-            if probe.get("reachable"):
-                card = probe.get("card") or {}
+        if action == "list_models":
+            h = await asyncio.to_thread(http_get_json, f"{target_de_url}/health")
+            hd = h.get("data") if h.get("ok") else {}
+            cur_backend = str(hd.get("backend") or resolve_agent_backend())
+            cur_model = str(hd.get("model") or normalize_model_name(None, cur_backend))
+            await asyncio.to_thread(
+                _reply_text,
+                api_client,
+                message_id,
+                format_available_models_text(current_model=cur_model, backend=cur_backend),
+            )
+            return
+
+        if action == "set_model":
+            res = await asyncio.to_thread(
+                http_post_json, f"{target_de_url}/api/model", {"model": route["model"]}
+            )
+            if res.get("ok"):
                 msg = (
-                    f"✅ 上游数开 Agent 服务在线 ({de_url})\n"
-                    f"- Agent 名称: {card.get('display_name')} ({card.get('name')})\n"
-                    f"- 归属团队: {card.get('owner_team')}\n"
-                    f"- 对外契约: {card.get('skills', [{}])[0].get('output_schema')}"
+                    f"✅ 已将 DE 数开服务热切换为高阶模型：\n"
+                    f"- 引擎: `{res.get('backend')}`\n"
+                    f"- 模型: `{res.get('model')}`\n"
+                    "下一条消息立即使用新模型推理。"
                 )
             else:
-                msg = f"❌ 上游数开 Agent 服务不可达 ({de_url})：{probe.get('error')}\n请确认已启动 de_agent_service.py"
+                msg = f"❌ 切换 DE 模型失败：{res.get('error')}"
+            await asyncio.to_thread(_reply_text, api_client, message_id, msg)
+            return
+
+        if action == "health":
+            h = await asyncio.to_thread(http_get_json, f"{target_de_url}/health")
+            if h.get("ok"):
+                hd = h.get("data") or {}
+                msg = (
+                    f"✅ DE 数开服务在线 ({target_de_url})\n"
+                    f"- 名称: {hd.get('display_name')}\n"
+                    f"- 运行引擎 / 模型: `{hd.get('backend', 'acp')}` / `{hd.get('model', 'unknown')}`"
+                )
+            else:
+                msg = f"❌ DE 数开服务不可达 ({target_de_url})：{h.get('error')}"
             await asyncio.to_thread(_reply_text, api_client, message_id, msg)
             return
 
@@ -108,27 +141,37 @@ def _run_de_bot_forever(
             await asyncio.to_thread(_reply_text, api_client, message_id, "\n".join(lines))
             return
 
-        focus_date = route["focus_date"]
-        await asyncio.to_thread(
-            _reply_text,
-            api_client,
-            message_id,
-            f"⏳ 正在呼叫上游数开 Agent ({de_url}/a2a/etl_audit) 深度诊断 {focus_date} 批次脏数据与清洗规则...",
+        # 日常对话 / ETL 质量检查 -> POST :8001/api/chat
+        res = await asyncio.to_thread(
+            http_post_json,
+            f"{target_de_url}/api/chat",
+            {"message": route["message"], "session_id": session_id},
         )
-        contract = await asyncio.to_thread(
-            call_remote_de_audit,
-            de_url,
-            focus_date,
-            "feishu-de-ops-bot",
-        )
-        if not contract.get("ok"):
-            err = f"❌ 调用上游数开服务失败：{contract.get('error')}"
+        if not res.get("ok"):
+            err = f"❌ DE 助手回复失败：{res.get('error')}"
             print(err, flush=True)
             await asyncio.to_thread(_reply_text, api_client, message_id, err)
             return
 
-        metrics = await asyncio.to_thread(compute_deterministic_etl_metrics)
-        card_payload = build_de_ops_feishu_card(contract, dirty_rows=metrics.get("dirty_rows"))
+        trace = res.get("trace") or []
+        answer = str(res.get("answer") or "").strip()
+        model_name = str(res.get("model") or "")
+        backend = str(res.get("backend") or "")
+        if not trace:
+            suffix = f"\n\n[引擎: {backend} | 模型: {model_name}]" if model_name else ""
+            await asyncio.to_thread(_reply_text, api_client, message_id, answer + suffix)
+            return
+
+        card_payload = build_feishu_card_reply(
+            question=route["message"],
+            answer=answer,
+            trace=trace,
+            session_id=session_id,
+            model_name=model_name,
+            backend=backend,
+            title="🛠️ DE 数开排查结果",
+            header_template="orange",
+        )
         await asyncio.to_thread(_reply_card, api_client, message_id, card_payload["card"])
 
     def on_message_receive(data: P2ImMessageReceiveV1) -> None:
@@ -141,7 +184,12 @@ def _run_de_bot_forever(
             return
         if msg.message_type != "text":
             bg_runner.submit(
-                asyncio.to_thread(_reply_text, api_client, message_id, "请发文字指令，例如：质检 / 看明细 / 健康")
+                asyncio.to_thread(
+                    _reply_text,
+                    api_client,
+                    message_id,
+                    "请发文字消息，例如：你好 / 看明细 / 健康 / /models",
+                )
             )
             return
 
@@ -154,7 +202,8 @@ def _run_de_bot_forever(
         cleaned = clean_feishu_text(raw_text)
         if not cleaned:
             return
-        bg_runner.submit(handle_de_message(message_id, msg.chat_id or "default", cleaned))
+        session_id = f"feishu-de-{msg.chat_id or 'default'}"
+        bg_runner.submit(handle_de_message(message_id, session_id, cleaned))
 
     event_handler = (
         lark.EventDispatcherHandler.builder("", "")
@@ -162,7 +211,10 @@ def _run_de_bot_forever(
         .build()
     )
 
-    print(f"🛠️  [Bot 2 飞书长连接] 正在连接飞书网关 (App ID: {app_id}) -> 本机数开服务: {de_url}", flush=True)
+    print(
+        f"🛠️  [DE 飞书长连接] 正在连接飞书网关 (DE_FEISHU_APP_ID={app_id}) -> DE HTTP 服务: {target_de_url}",
+        flush=True,
+    )
     ws_client = lark.ws.Client(
         app_id,
         app_secret,
@@ -173,12 +225,11 @@ def _run_de_bot_forever(
 
 
 def start_de_feishu_bot_in_background(de_url: str) -> bool:
-    """若已配置 DE_FEISHU_APP_ID / DE_FEISHU_APP_SECRET，则在独立守护线程中自动启动 Bot 2。"""
     app_id = os.environ.get("DE_FEISHU_APP_ID", "").strip()
     app_secret = os.environ.get("DE_FEISHU_APP_SECRET", "").strip()
     if not app_id or not app_secret:
         print(
-            "ℹ️  [Bot 2 飞书长连接] 未设置 DE_FEISHU_APP_ID / DE_FEISHU_APP_SECRET，当前仅运行纯 HTTP A2A 服务。",
+            "ℹ️  [DE 飞书长连接] 未设置 DE_FEISHU_APP_ID / DE_FEISHU_APP_SECRET，当前仅运行纯 HTTP 服务。",
             flush=True,
         )
         return False
@@ -186,7 +237,7 @@ def start_de_feishu_bot_in_background(de_url: str) -> bool:
     t = threading.Thread(
         target=_run_de_bot_forever,
         args=(app_id, app_secret, de_url, True),
-        name="feishu-bot2-de-ws",
+        name="feishu-de-ws",
         daemon=True,
     )
     t.start()
@@ -194,24 +245,13 @@ def start_de_feishu_bot_in_background(de_url: str) -> bool:
 
 
 def main() -> None:
+    load_local_dotenv()
     app_id = os.environ.get("DE_FEISHU_APP_ID", "").strip()
     app_secret = os.environ.get("DE_FEISHU_APP_SECRET", "").strip()
     de_url = os.environ.get("DE_AGENT_URL", DEFAULT_DE_URL).rstrip("/")
-
-    missing = []
-    if not app_id:
-        missing.append("DE_FEISHU_APP_ID")
-    if not app_secret:
-        missing.append("DE_FEISHU_APP_SECRET")
-
-    if missing:
-        print("⚠️  缺少 Bot 2（数开内部运维机器人）环境变量: " + ", ".join(missing))
-        print("请先在飞书开放平台创建一个仅供数开内部可见的「DE 运维质检机器人」应用，然后在终端设置：")
-        print('  export DE_FEISHU_APP_ID="cli_xxxxxxxx"')
-        print('  export DE_FEISHU_APP_SECRET="你的AppSecret"')
-        print("  .venv/bin/python feishu_de_bot_ws.py")
+    if not app_id or not app_secret:
+        print("⚠️  请在 .env 中配置 DE_FEISHU_APP_ID 与 DE_FEISHU_APP_SECRET。")
         return
-
     _run_de_bot_forever(app_id=app_id, app_secret=app_secret, de_url=de_url, in_background_thread=False)
 
 
