@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 reports/
 data/warehouse.db
+data/supervisor_history.db
+data/supervisor_history.db-*
 .DS_Store
 .env
 .env.*
