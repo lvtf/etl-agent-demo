@@ -297,147 +297,831 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>个人总控小秘书 &amp; 子 Agent 调度控制台 (:8000)</title>
+  <title>个人总控小秘书 · AI Agent 调度控制台</title>
   <style>
+    :root {
+      --bg: #f4f6fb;
+      --bg-glow: radial-gradient(900px 380px at 15% -10%, rgba(99, 102, 241, 0.14), transparent 60%),
+                 radial-gradient(700px 340px at 88% -8%, rgba(14, 165, 233, 0.12), transparent 55%);
+      --surface: rgba(255, 255, 255, 0.88);
+      --surface-solid: #ffffff;
+      --surface-soft: #f8fafc;
+      --surface-hover: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.14);
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --accent-soft: rgba(79, 70, 229, 0.10);
+      --ok: #10b981;
+      --ok-bg: rgba(16, 185, 129, 0.10);
+      --ok-border: rgba(16, 185, 129, 0.28);
+      --err: #ef4444;
+      --err-bg: rgba(239, 68, 68, 0.10);
+      --err-border: rgba(239, 68, 68, 0.28);
+      --bot-bg: rgba(37, 99, 235, 0.09);
+      --bot-text: #1d4ed8;
+      --bot-border: rgba(37, 99, 235, 0.24);
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --inline-code-bg: rgba(15, 23, 42, 0.06);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 8px 28px -12px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-glow: radial-gradient(900px 420px at 15% -10%, rgba(99, 102, 241, 0.22), transparent 60%),
+                 radial-gradient(700px 360px at 88% -8%, rgba(56, 189, 248, 0.15), transparent 55%);
+      --surface: rgba(15, 23, 42, 0.82);
+      --surface-solid: #111a2e;
+      --surface-soft: #162036;
+      --surface-hover: #1e293b;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.24);
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #6366f1;
+      --accent-hover: #818cf8;
+      --accent-soft: rgba(99, 102, 241, 0.18);
+      --ok: #34d399;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-border: rgba(52, 211, 153, 0.30);
+      --err: #f87171;
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --err-border: rgba(248, 113, 113, 0.30);
+      --bot-bg: rgba(56, 189, 248, 0.14);
+      --bot-text: #7dd3fc;
+      --bot-border: rgba(56, 189, 248, 0.28);
+      --code-bg: #020617;
+      --code-text: #e2e8f0;
+      --inline-code-bg: rgba(148, 163, 184, 0.16);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+    }
+
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f1f5f9; color: #0f172a; }
-    header { background: #0f172a; color: #f8fafc; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-    h1 { margin: 0; font-size: 18px; }
-    .sub { font-size: 12px; color: #94a3b8; margin-top: 4px; }
-    .kpis { display: flex; gap: 10px; flex-wrap: wrap; }
-    .kpi { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 8px 14px; min-width: 120px; }
-    .kpi-label { font-size: 11px; color: #94a3b8; }
-    .kpi-val { font-size: 16px; font-weight: 700; margin-top: 2px; color: #38bdf8; }
-    main { max-width: 1080px; margin: 20px auto; padding: 0 18px 36px; display: grid; gap: 16px; }
-    .panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; }
-    .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .panel-title { font-size: 15px; font-weight: 700; margin: 0; }
-    .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-weight: 600; }
-    .agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-    .agent-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; background: #f8fafc; }
-    .agent-card.online { border-color: #86efac; background: #f0fdf4; }
-    .agent-card.offline { border-color: #fecaca; background: #fef2f2; }
-    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-    .dot.online { background: #16a34a; }
-    .dot.offline { background: #dc2626; }
-    .agent-name { font-weight: 700; font-size: 14px; }
-    .agent-meta { font-size: 12px; color: #475569; margin-top: 6px; line-height: 1.65; overflow-wrap: anywhere; }
-    .meta-line { margin-top: 2px; }
-    .bot-row { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    input, select { padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13.5px; background: #fff; }
-    input.grow { flex: 1; min-width: 240px; }
-    button { cursor: pointer; padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 13px; color: #0f172a; }
-    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600; }
-    button.danger { color: #b91c1c; border-color: #fecaca; padding: 4px 8px; font-size: 11px; }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
-    .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    .trace-item { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #f8fafc; border-left: 4px solid #0284c7; font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; }
-    .trace-item.delegate { border-left-color: #7c3aed; background: #f5f3ff; }
-    .trace-item.fail { border-left-color: #dc2626; background: #fef2f2; }
-    pre.answer-box { background: #f8fafc; border: 1px solid #e2e8f0; color: #0f172a; padding: 14px; border-radius: 8px; white-space: pre-wrap; line-height: 1.7; font-family: inherit; font-size: 14px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
-    th { background: #f8fafc; color: #475569; font-weight: 600; }
-    .bot-badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
-    .bot-badge.on { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
-    .bot-badge.off { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; }
-    .mini-link { font-size: 11.5px; color: #2563eb; text-decoration: none; font-weight: 600; }
-    .mini-link:hover { text-decoration: underline; }
-    .hint { font-size: 12px; color: #64748b; margin-top: 6px; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg);
+      background-image: var(--bg-glow);
+      background-attachment: fixed;
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Glass Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-orb {
+      width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
+      background: linear-gradient(135deg, #4f46e5 0%, #0ea5e9 100%);
+      box-shadow: 0 6px 16px -4px rgba(79, 70, 229, 0.50);
+      display: grid; place-items: center; color: #fff; font-size: 18px;
+    }
+    .brand-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .port-pill {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .brand-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+    .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .metric-strip {
+      display: flex; align-items: center; gap: 6px; padding: 4px 10px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 999px; font-size: 12px; color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; }
+    .metric-sep { width: 1px; height: 12px; background: var(--border-strong); }
+    .metric-val { font-weight: 700; color: var(--text); }
+
+    .model-bar {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    select, input, textarea {
+      font-family: inherit;
+      color: var(--text);
+      background: var(--surface-solid);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      outline: none;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    select:focus, input:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .model-bar select {
+      border: 0; background: transparent; padding: 5px 8px; font-size: 12.5px; font-weight: 600;
+      box-shadow: none;
+    }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      cursor: pointer; border-radius: 9px; border: 1px solid var(--border-strong);
+      background: var(--surface-solid); color: var(--text);
+      font-size: 12.5px; font-weight: 600; padding: 7px 12px;
+      transition: all .15s ease; white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-hover); transform: translateY(-0.5px); }
+    .btn:active:not(:disabled) { transform: translateY(0); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+      color: #fff; border-color: transparent;
+      box-shadow: 0 4px 12px -3px rgba(79, 70, 229, 0.45);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #4338ca 0%, #1d4ed8 100%);
+      box-shadow: 0 6px 16px -3px rgba(79, 70, 229, 0.55);
+    }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+    .btn-icon { width: 34px; height: 34px; padding: 0; border-radius: 9px; font-size: 15px; }
+    .btn-sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+    .btn-danger { color: var(--err); border-color: var(--err-border); background: transparent; }
+    .btn-danger:hover:not(:disabled) { background: var(--err-bg); }
+
+    /* Workspace Layout */
+    .workspace {
+      flex: 1;
+      width: 100%;
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 24px 24px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(340px, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 1020px) {
+      .workspace { grid-template-columns: 1fr; padding: 14px; }
+    }
+
+    .card {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md);
+      overflow: hidden;
+    }
+
+    /* Left: Chat Console */
+    .chat-card {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 108px);
+      min-height: 580px;
+    }
+    @media (max-width: 1020px) {
+      .chat-card { height: 72vh; min-height: 520px; }
+    }
+    .card-header {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--surface);
+    }
+    .card-title-group { display: flex; align-items: center; gap: 8px; }
+    .card-title { margin: 0; font-size: 14.5px; font-weight: 700; }
+    .subtle-badge {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border); color: var(--text-muted);
+    }
+
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      scroll-behavior: smooth;
+    }
+
+    /* Welcome Empty State */
+    .welcome {
+      margin: auto 0;
+      padding: 20px 10px;
+      text-align: center;
+      max-width: 640px;
+      align-self: center;
+    }
+    .welcome-icon {
+      width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(79, 70, 229, 0.14), rgba(14, 165, 233, 0.14));
+      border: 1px solid rgba(79, 70, 229, 0.22);
+      display: grid; place-items: center; font-size: 24px;
+    }
+    .welcome h2 { margin: 0 0 8px; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .welcome p { margin: 0 0 20px; font-size: 13.5px; color: var(--text-secondary); line-height: 1.6; }
+    .starter-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      text-align: left;
+    }
+    @media (max-width: 640px) {
+      .starter-grid { grid-template-columns: 1fr; }
+    }
+    .starter-card {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      cursor: pointer;
+      transition: all .16s ease;
+    }
+    .starter-card:hover {
+      border-color: var(--accent);
+      background: var(--surface-solid);
+      box-shadow: var(--shadow-sm);
+      transform: translateY(-1px);
+    }
+    .starter-title { font-size: 13px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .starter-desc { font-size: 12px; color: var(--text-muted); margin-top: 4px; line-height: 1.45; }
+
+    /* Chat Messages */
+    .msg-row { display: flex; flex-direction: column; gap: 6px; max-width: 92%; }
+    .msg-row.user { align-self: flex-end; align-items: flex-end; }
+    .msg-row.assistant { align-self: flex-start; align-items: stretch; width: 100%; max-width: 100%; }
+
+    .user-bubble {
+      background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+      color: #fff;
+      padding: 11px 15px;
+      border-radius: 16px 16px 4px 16px;
+      font-size: 14px;
+      line-height: 1.6;
+      box-shadow: 0 6px 16px -6px rgba(79, 70, 229, 0.45);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .assistant-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 4px 16px 16px 16px;
+      padding: 14px 16px;
+    }
+    .assistant-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px; font-size: 12px; color: var(--text-muted); flex-wrap: wrap;
+    }
+    .assistant-who { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: var(--text); }
+    .meta-pills { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+    .pill {
+      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      background: var(--surface-solid); border: 1px solid var(--border);
+      color: var(--text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Trace Accordion */
+    .trace-details {
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-solid);
+      overflow: hidden;
+    }
+    .trace-details summary {
+      list-style: none; cursor: pointer; padding: 8px 12px;
+      font-size: 12px; font-weight: 600; color: var(--text-secondary);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      user-select: none;
+    }
+    .trace-details summary::-webkit-details-marker { display: none; }
+    .trace-details[open] summary { border-bottom: 1px solid var(--border); }
+    .trace-list { padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+    .trace-step {
+      display: flex; align-items: flex-start; gap: 8px;
+      font-size: 12px; line-height: 1.5; color: var(--text-secondary);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .step-badge {
+      flex-shrink: 0; font-size: 10.5px; font-weight: 700; padding: 1px 6px;
+      border-radius: 6px; margin-top: 1px;
+    }
+    .step-badge.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-border); }
+    .step-badge.fail { background: var(--err-bg); color: var(--err); border: 1px solid var(--err-border); }
+
+    /* Rendered Markdown Body */
+    .md-body { font-size: 14px; line-height: 1.72; color: var(--text); word-break: break-word; }
+    .md-body h1, .md-body h2, .md-body h3 { margin: 14px 0 6px; font-weight: 700; line-height: 1.35; }
+    .md-body h1 { font-size: 17px; }
+    .md-body h2 { font-size: 15.5px; }
+    .md-body h3 { font-size: 14.5px; }
+    .md-body p { margin: 6px 0; }
+    .md-body ul, .md-body ol { margin: 6px 0; padding-left: 20px; }
+    .md-body li { margin: 3px 0; }
+    .md-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px; background: var(--inline-code-bg);
+      padding: 1px 5px; border-radius: 5px;
+    }
+    .md-body pre {
+      margin: 10px 0; padding: 12px 14px; border-radius: 10px;
+      background: var(--code-bg); color: var(--code-text);
+      overflow-x: auto; font-size: 12.5px; line-height: 1.55;
+    }
+    .md-body pre code { background: transparent; padding: 0; color: inherit; }
+    .md-body table {
+      width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px;
+      background: var(--surface-solid); border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .md-body th, .md-body td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .md-body th { background: var(--surface-hover); font-weight: 700; }
+
+    /* Composer */
+    .composer-wrap {
+      padding: 12px 16px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .quick-chips {
+      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px;
+      scrollbar-width: none;
+    }
+    .quick-chips::-webkit-scrollbar { display: none; }
+    .chip {
+      flex-shrink: 0; font-size: 11.5px; font-weight: 500;
+      padding: 4px 10px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      color: var(--text-secondary); cursor: pointer; transition: all .15s;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .composer-box {
+      display: flex; align-items: flex-end; gap: 10px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 8px 8px 8px 14px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color .15s, box-shadow .15s;
+    }
+    .composer-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .composer-box textarea {
+      flex: 1; border: 0; background: transparent; padding: 5px 0;
+      font-size: 14px; line-height: 1.5; resize: none;
+      max-height: 140px; min-height: 24px; box-shadow: none;
+    }
+    .composer-hint {
+      font-size: 11px; color: var(--text-muted); margin-top: 6px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+
+    /* Right Column: Fleet & Audit */
+    .side-col { display: flex; flex-direction: column; gap: 18px; }
+    .card-body { padding: 14px 16px; }
+
+    .fleet-list { display: flex; flex-direction: column; gap: 12px; }
+    .agent-card {
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      padding: 13px 14px;
+      transition: border-color .15s, transform .15s;
+    }
+    .agent-card.online { border-color: var(--ok-border); }
+    .agent-card.offline { border-color: var(--err-border); background: var(--err-bg); }
+    .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .agent-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+
+    .pulse-dot {
+      width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; position: relative;
+    }
+    .pulse-dot.online { background: var(--ok); }
+    .pulse-dot.online::after {
+      content: ""; position: absolute; inset: -3px; border-radius: 50%;
+      border: 2px solid var(--ok); opacity: 0.45;
+      animation: pulse 2.2s infinite ease-out;
+    }
+    .pulse-dot.offline { background: var(--err); }
+    @keyframes pulse {
+      0% { transform: scale(0.8); opacity: 0.6; }
+      100% { transform: scale(1.9); opacity: 0; }
+    }
+
+    .latency-pill {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--surface-solid); border: 1px solid var(--border);
+      color: var(--text-secondary); font-variant-numeric: tabular-nums;
+    }
+    .agent-info {
+      margin-top: 8px; display: flex; flex-direction: column; gap: 4px;
+      font-size: 12px; color: var(--text-secondary);
+    }
+    .agent-info code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px; background: var(--inline-code-bg);
+      padding: 1px 5px; border-radius: 5px; color: var(--text);
+    }
+    .agent-footer {
+      margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .bot-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    }
+    .bot-badge.on { background: var(--bot-bg); color: var(--bot-text); border: 1px solid var(--bot-border); }
+    .bot-badge.off { background: var(--surface-solid); color: var(--text-muted); border: 1px solid var(--border); }
+    .debug-link {
+      font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none;
+    }
+    .debug-link:hover { text-decoration: underline; }
+
+    .register-drawer {
+      margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+      display: none; flex-direction: column; gap: 8px;
+    }
+    .register-drawer.open { display: flex; }
+    .register-drawer input { padding: 8px 10px; font-size: 12.5px; width: 100%; }
+    .register-row { display: flex; gap: 8px; }
+
+    /* Audit Ledger */
+    .audit-kpis {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px;
+    }
+    .mini-kpi {
+      background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 10px;
+    }
+    .mini-kpi-label { font-size: 11px; color: var(--text-muted); }
+    .mini-kpi-val {
+      font-size: 15px; font-weight: 700; margin-top: 2px;
+      font-variant-numeric: tabular-nums; color: var(--text);
+    }
+    .rate-bar {
+      height: 5px; border-radius: 999px; background: var(--surface-hover);
+      overflow: hidden; margin-bottom: 12px;
+    }
+    .rate-fill {
+      height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #10b981, #38bdf8);
+      transition: width .35s ease;
+    }
+    .audit-feed {
+      display: flex; flex-direction: column; gap: 8px;
+      max-height: 290px; overflow-y: auto;
+    }
+    .audit-item {
+      padding: 9px 11px; border-radius: 10px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .audit-item-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-weight: 600; color: var(--text);
+    }
+    .audit-item-sub {
+      margin-top: 4px; color: var(--text-muted); font-size: 11.5px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .empty-audit {
+      text-align: center; padding: 20px 10px; font-size: 12.5px; color: var(--text-muted);
+    }
+
+    /* Typing Dots & Toast */
+    .typing { display: inline-flex; align-items: center; gap: 5px; padding: 4px 0; }
+    .typing span {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+      animation: bounce 1.2s infinite ease-in-out;
+    }
+    .typing span:nth-child(2) { animation-delay: 0.16s; }
+    .typing span:nth-child(3) { animation-delay: 0.32s; }
+    @keyframes bounce {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+    .toast {
+      position: fixed; right: 22px; bottom: 22px; z-index: 60;
+      padding: 10px 15px; border-radius: 11px;
+      background: #0f172a; color: #f8fafc; font-size: 13px; font-weight: 500;
+      box-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.35);
+      opacity: 0; transform: translateY(10px); pointer-events: none;
+      transition: all .22s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { background: #dc2626; }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>🧭 个人总控小秘书 &amp; 子 Agent 调度控制台 (:8000)</h1>
-      <div class="sub">星型普通 HTTP 调度：DE (:8001) 与 DA (:8002) 完全独立、互不通信，由小秘书统一按需派活并汇总</div>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-orb">🧭</div>
+      <div>
+        <div class="brand-title-row">
+          <h1>个人总控小秘书</h1>
+          <span class="port-pill">ACP Hub · :8000</span>
+        </div>
+        <div class="brand-sub">DE (:8001) 与 DA (:8002) 独立运行 · 小秘书通过普通 HTTP 统一调度并汇总</div>
+      </div>
     </div>
-    <div class="kpis">
-      <div class="kpi"><div class="kpi-label">小秘书模型</div><div class="kpi-val" id="kpiModel" style="font-size:13px;">-</div></div>
-      <div class="kpi"><div class="kpi-label">在线子 Agent</div><div class="kpi-val" id="kpiOnline">-</div></div>
-      <div class="kpi"><div class="kpi-label">HTTP 派活次数</div><div class="kpi-val" id="kpiCalls">0</div></div>
-      <div class="kpi"><div class="kpi-label">累计总 Token</div><div class="kpi-val" id="kpiTokens">0</div></div>
+
+    <div class="topbar-right">
+      <div class="metric-strip">
+        <span class="metric-chip">在线 <span class="metric-val" id="kpiOnline">-</span></span>
+        <span class="metric-sep"></span>
+        <span class="metric-chip">派活 <span class="metric-val" id="kpiCalls">0</span></span>
+        <span class="metric-sep"></span>
+        <span class="metric-chip">Token <span class="metric-val" id="kpiTokens">0</span></span>
+      </div>
+
+      <div class="model-bar">
+        <select id="modelSelect" title="选择高阶模型">
+          <option value="neon">Gemini Neon (Medium)</option>
+          <option value="neon-high">Gemini Neon (High)</option>
+          <option value="opus">Claude Opus 5.5</option>
+          <option value="sonnet">Claude Sonnet 5.5</option>
+          <option value="carbon">Gemini Carbon</option>
+          <option value="helium">Gemini Helium</option>
+        </select>
+        <button id="syncModelBtn" class="btn btn-primary btn-sm" onclick="syncAllModels()">同步全网</button>
+      </div>
+
+      <button class="btn btn-icon" title="刷新所有子 Agent 状态" onclick="refreshRegistry(true)">↻</button>
+      <button class="btn btn-icon" id="themeBtn" title="切换深浅色主题" onclick="toggleTheme()">🌙</button>
     </div>
   </header>
 
-  <main>
-    <section class="panel">
-      <div class="panel-head">
-        <div class="row">
-          <h2 class="panel-title">1. 子 Agent 注册中心花名册</h2>
-          <span class="tag">0 Token 确定性 /health 探测</span>
+  <main class="workspace">
+    <!-- Left: Interactive Supervisor Chat -->
+    <section class="card chat-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <h2 class="card-title">小秘书主控工作台</h2>
+          <span class="subtle-badge" id="kpiModel">加载模型中...</span>
         </div>
-        <div class="row">
-          <select id="modelSelect" title="选择高阶模型">
-            <option value="neon">Gemini Neon (Medium)</option>
-            <option value="neon-high">Gemini Neon (High)</option>
-            <option value="opus">Claude Opus 5.5 (Medium)</option>
-            <option value="sonnet">Claude Sonnet 5.5 (Medium)</option>
-            <option value="carbon">Gemini Carbon (Medium)</option>
-            <option value="helium">Gemini Helium (Medium)</option>
-          </select>
-          <button id="syncModelBtn" onclick="syncAllModels()">一键同步全网模型</button>
-          <button onclick="refreshRegistry()">刷新在线状态</button>
+        <button class="btn btn-ghost btn-sm" onclick="clearChat()">清空对话</button>
+      </div>
+
+      <div class="chat-stream" id="chatStream">
+        <div class="welcome" id="welcomeBox">
+          <div class="welcome-icon">✨</div>
+          <h2>今天想让哪个子 Agent 帮你干活？</h2>
+          <p>DE（数开）与 DA（数分）彼此独立，各自挂着专属飞书机器人；在这里发一句话，小秘书自动决定单派 DE、单派 DA，或同时调度两者汇总给你。</p>
+          <div class="starter-grid">
+            <div class="starter-card" onclick="usePreset('让 DE 助手检查下上游订单脏数据占比和 clean_orders.py 的清洗过滤逻辑')">
+              <div class="starter-title">🛠️ 单派 DE · 查脏数据</div>
+              <div class="starter-desc">只调 :8001 检查上游订单脏数据占比与清洗规则</div>
+            </div>
+            <div class="starter-card" onclick="usePreset('让 DA 助手查一下 2026-12-19 的成交净 GMV 并按渠道拆解')">
+              <div class="starter-title">📊 单派 DA · 查净 GMV</div>
+              <div class="starter-desc">只调 :8002 按官方口径查库并拆分各渠道贡献</div>
+            </div>
+            <div class="starter-card" onclick="usePreset('分别派 DE 检查脏数据情况、派 DA 查 2026-12-19 净 GMV 渠道拆解，最后由你合并成一页简报')">
+              <div class="starter-title">🧭 联合简报 · DE + DA</div>
+              <div class="starter-desc">小秘书先后派活给两个子 Agent 并合并成一页汇报</div>
+            </div>
+            <div class="starter-card" onclick="usePreset('帮我检查现在所有子 Agent 谁在线、各自用的什么模型和飞书机器人状态')">
+              <div class="starter-title">🩺 全网在线体检</div>
+              <div class="starter-desc">实时盘点各子 Agent 状态、高阶模型与飞书挂载</div>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="agents-grid" id="agentsGrid">正在探测子 Agent...</div>
-      <div class="row" style="margin-top: 12px;">
-        <input id="newAgentUrl" class="grow" placeholder="动态注册新子 Agent HTTP 地址，例如 http://127.0.0.1:8003" />
-        <input id="newAgentAlias" placeholder="可选别名" style="width: 160px;" />
-        <button onclick="registerAgent()">+ 探测并注册</button>
+
+      <div class="composer-wrap">
+        <div class="quick-chips">
+          <button class="chip" onclick="usePreset('让 DE 助手检查下上游订单脏数据占比和 clean_orders.py 的清洗过滤逻辑')">🛠️ 单派 DE</button>
+          <button class="chip" onclick="usePreset('让 DA 助手查一下 2026-12-19 的成交净 GMV 并按渠道拆解')">📊 单派 DA</button>
+          <button class="chip" onclick="usePreset('分别派 DE 检查脏数据情况、派 DA 查 2026-12-19 净 GMV 渠道拆解，最后由你合并成一页简报')">🧭 DE+DA 联合简报</button>
+          <button class="chip" onclick="usePreset('帮我检查现在所有子 Agent 谁在线、各自用的什么模型和飞书机器人状态')">🩺 在线体检</button>
+          <button class="chip" onclick="usePreset('帮我查下历史派活次数和 Token 账单')">🧾 Token 账单</button>
+        </div>
+        <div class="composer-box">
+          <textarea id="questionInput" rows="1" placeholder="输入指令，例如：分别让 DE 查清洗质量、DA 查 2026-12-19 GMV，然后汇总给我..."></textarea>
+          <button id="askBtn" class="btn btn-primary" onclick="askSupervisor()">发送 ↵</button>
+        </div>
+        <div class="composer-hint">
+          <span>Enter 发送 · Shift + Enter 换行</span>
+          <span>纯大脑编排 · 零底表直连权限</span>
+        </div>
       </div>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <div class="row">
-          <h2 class="panel-title">2. 向个人总控小秘书发指令</h2>
-          <span class="tag">按需单派 DE / 单派 DA / 独立分别派活再汇总</span>
+    <!-- Right: Fleet & Audit -->
+    <aside class="side-col">
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2 class="card-title">子 Agent 舰队</h2>
+            <span class="subtle-badge">0 Token 探测</span>
+          </div>
+          <button class="btn btn-sm" onclick="toggleRegisterDrawer()">+ 注册节点</button>
         </div>
-      </div>
-      <div class="row">
-        <input id="questionInput" class="grow" value="让 DA 助手查一下 2026-12-19 的成交净 GMV 并按渠道拆解" />
-        <button id="askBtn" class="primary" onclick="askSupervisor()">交给总控小秘书</button>
-      </div>
-      <div class="presets">
-        <button onclick="usePreset('让 DE 助手检查下上游订单脏数据占比和 clean_orders.py 的清洗过滤逻辑')">1) 单派 DE：查脏数据与清洗逻辑</button>
-        <button onclick="usePreset('让 DA 助手查一下 2026-12-19 的成交净 GMV 并按渠道拆解')">2) 单派 DA：查 GMV 与渠道拆解</button>
-        <button onclick="usePreset('分别派 DE 检查脏数据情况、派 DA 查 2026-12-19 净 GMV 渠道拆解，最后由你合并成一页简报')">3) 跨子 Agent 汇总：DE + DA 联合简报</button>
-        <button onclick="usePreset('帮我检查现在所有子 Agent 谁在线、各自用的什么模型和飞书机器人状态')">4) 子 Agent 在线体检</button>
-        <button onclick="usePreset('帮我查下历史派活次数和 Token 账单')">5) 查派活与 Token 账单</button>
-      </div>
-      <div class="hint">💡 说明：DE 与 DA 彼此独立互不调用；想单独问某一边可直接点按钮 1/2（或在飞书直接私聊对应机器人），需要两边信息合在一起时交给小秘书（按钮 3）统一派活并汇总。</div>
-      <div id="conciergeOut" style="margin-top: 14px; display: none;">
-        <div id="traceBox"></div>
-        <h3 style="font-size: 14px; margin: 14px 0 6px;">📋 总控小秘书汇总汇报</h3>
-        <pre class="answer-box" id="answerBox"></pre>
-      </div>
-    </section>
+        <div class="card-body">
+          <div class="fleet-list" id="agentsGrid">正在探测子 Agent...</div>
+          <div class="register-drawer" id="registerDrawer">
+            <input id="newAgentUrl" placeholder="HTTP 地址，例如 http://127.0.0.1:8003" />
+            <div class="register-row">
+              <input id="newAgentAlias" placeholder="可选显示别名" />
+              <button class="btn btn-primary" onclick="registerAgent()">探测并加入</button>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <div class="row">
-          <h2 class="panel-title">3. 调用审计账单</h2>
-          <span class="tag">0 Token 实时记录</span>
+      <section class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h2 class="card-title">调用审计账单</h2>
+            <span class="subtle-badge">实时统计</span>
+          </div>
+          <span class="subtle-badge" id="auditRateBadge">成功率 100%</span>
         </div>
-      </div>
-      <div id="auditSummary" class="agent-meta">暂无派活记录。</div>
-      <table>
-        <thead><tr><th>时间</th><th>目标子 Agent</th><th>HTTP 接口</th><th>状态</th><th>耗时</th><th>Token</th><th>回执摘要</th></tr></thead>
-        <tbody id="auditTableBody"><tr><td colspan="7" style="color:#64748b;">尚无派活记录</td></tr></tbody>
-      </table>
-    </section>
+        <div class="card-body">
+          <div class="audit-kpis">
+            <div class="mini-kpi">
+              <div class="mini-kpi-label">小秘书轮次</div>
+              <div class="mini-kpi-val" id="statTurns">0</div>
+            </div>
+            <div class="mini-kpi">
+              <div class="mini-kpi-label">小秘书 Token</div>
+              <div class="mini-kpi-val" id="statSupTok">0</div>
+            </div>
+            <div class="mini-kpi">
+              <div class="mini-kpi-label">子 Agent Token</div>
+              <div class="mini-kpi-val" id="statSubTok">0</div>
+            </div>
+          </div>
+          <div class="rate-bar"><div class="rate-fill" id="rateFill" style="width:100%;"></div></div>
+          <div class="audit-feed" id="auditFeed">
+            <div class="empty-audit">暂无 HTTP 派活记录，在左侧发一句指令试试吧</div>
+          </div>
+        </div>
+      </section>
+    </aside>
   </main>
 
+  <div class="toast" id="toast"></div>
+
   <script>
+    const MODEL_VALUE_TO_ALIAS = {
+      'gemini-4-neon-medium': 'neon',
+      'gemini-4-neon-high': 'neon-high',
+      'claude-opus-5-5-medium': 'opus',
+      'claude-sonnet-5-5-medium': 'sonnet',
+      'gemini-4-carbon-medium': 'carbon',
+      'gemini-helium-medium': 'helium'
+    };
+
     function esc(s) {
-      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     }
-    function usePreset(q) {
-      document.getElementById('questionInput').value = q;
-      askSupervisor();
+
+    function fmtNum(n) {
+      const v = Number(n || 0);
+      return Number.isFinite(v) ? v.toLocaleString('en-US') : '0';
     }
+
+    let toastTimer = null;
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast show' + (isErr ? ' err' : '');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.className = 'toast'; }, 3000);
+    }
+
+    function initTheme() {
+      const saved = localStorage.getItem('supervisor_theme');
+      if (saved === 'dark') {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        document.getElementById('themeBtn').textContent = '☀️';
+      }
+    }
+
+    function toggleTheme() {
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      if (isDark) {
+        document.documentElement.removeAttribute('data-theme');
+        localStorage.setItem('supervisor_theme', 'light');
+        document.getElementById('themeBtn').textContent = '🌙';
+      } else {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        localStorage.setItem('supervisor_theme', 'dark');
+        document.getElementById('themeBtn').textContent = '☀️';
+      }
+    }
+
+    function toggleRegisterDrawer() {
+      document.getElementById('registerDrawer').classList.toggle('open');
+    }
+
+    function renderInline(line) {
+      let s = esc(line);
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      return s;
+    }
+
+    function renderMarkdown(md) {
+      const text = String(md || '').replace(/\r\n/g, '\n');
+      const blocks = [];
+      const codeParts = text.split(/```/);
+      for (let i = 0; i < codeParts.length; i++) {
+        if (i % 2 === 1) {
+          const lines = codeParts[i].split('\n');
+          const first = (lines[0] || '').trim();
+          const codeBody = (/^[a-zA-Z0-9_-]+$/.test(first) ? lines.slice(1) : lines).join('\n');
+          blocks.push(`<pre><code>${esc(codeBody.trim())}</code></pre>`);
+          continue;
+        }
+        const lines = codeParts[i].split('\n');
+        let idx = 0;
+        while (idx < lines.length) {
+          const raw = lines[idx];
+          const trimmed = raw.trim();
+          if (!trimmed) { idx++; continue; }
+
+          if (/^#{1,3}\s+/.test(trimmed)) {
+            const level = trimmed.match(/^#+/)[0].length;
+            blocks.push(`<h${level}>${renderInline(trimmed.replace(/^#+\s+/, ''))}</h${level}>`);
+            idx++;
+            continue;
+          }
+
+          if (trimmed.includes('|') && idx + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[idx + 1])) {
+            const headers = trimmed.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+            idx += 2;
+            const rows = [];
+            while (idx < lines.length && lines[idx].trim().includes('|')) {
+              rows.push(lines[idx].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim()));
+              idx++;
+            }
+            const thead = '<thead><tr>' + headers.map(h => `<th>${renderInline(h)}</th>`).join('') + '</tr></thead>';
+            const tbody = '<tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${renderInline(c)}</td>`).join('') + '</tr>').join('') + '</tbody>';
+            blocks.push(`<table>${thead}${tbody}</table>`);
+            continue;
+          }
+
+          if (/^[-*•]\s+/.test(trimmed)) {
+            const items = [];
+            while (idx < lines.length && /^[-*•]\s+/.test(lines[idx].trim())) {
+              items.push(`<li>${renderInline(lines[idx].trim().replace(/^[-*•]\s+/, ''))}</li>`);
+              idx++;
+            }
+            blocks.push(`<ul>${items.join('')}</ul>`);
+            continue;
+          }
+
+          if (/^\d+\.\s+/.test(trimmed)) {
+            const items = [];
+            while (idx < lines.length && /^\d+\.\s+/.test(lines[idx].trim())) {
+              items.push(`<li>${renderInline(lines[idx].trim().replace(/^\d+\.\s+/, ''))}</li>`);
+              idx++;
+            }
+            blocks.push(`<ol>${items.join('')}</ol>`);
+            continue;
+          }
+
+          blocks.push(`<p>${renderInline(trimmed)}</p>`);
+          idx++;
+        }
+      }
+      return blocks.join('');
+    }
+
     function renderRegistry(agents) {
       const grid = document.getElementById('agentsGrid');
       const onlineCount = agents.filter(a => a.status === 'online').length;
@@ -446,66 +1130,92 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
         const cls = a.status === 'online' ? 'online' : 'offline';
         const bot = a.feishu_bot || {};
         const botHtml = bot.attached === true
-          ? `<span class="bot-badge on">🤖 已挂载飞书: ${esc(bot.label)}</span>`
-          : `<span class="bot-badge off">⚪ 飞书状态: ${esc(bot.label || '未挂载')}</span>`;
+          ? `<span class="bot-badge on">🤖 ${esc(bot.label)}</span>`
+          : `<span class="bot-badge off">⚪ ${esc(bot.label || '未挂载飞书')}</span>`;
         const openLink = a.status === 'online'
-          ? `<a class="mini-link" href="${esc(a.url)}/" target="_blank">打开调试页 ↗</a>`
+          ? `<a class="debug-link" href="${esc(a.url)}/" target="_blank">调试台 ↗</a>`
           : '';
-        const delBtn = a.builtin ? '' : `<button class="danger" onclick="unregisterAgent('${esc(a.agent_id)}')">移除</button>`;
-        const errHtml = a.status === 'offline' ? `<div style="color:#b91c1c;margin-top:6px;">原因: ${esc(a.error || '不可达')}</div>` : '';
+        const delBtn = a.builtin
+          ? ''
+          : `<button class="btn btn-sm btn-danger" onclick="unregisterAgent('${esc(a.agent_id)}')">移除</button>`;
+        const errHtml = a.status === 'offline'
+          ? `<div style="color:var(--err);font-size:11.5px;margin-top:6px;">离线原因: ${esc(a.error || '不可达')}</div>`
+          : '';
         return `
           <div class="agent-card ${cls}">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div class="agent-name"><span class="dot ${cls}"></span>${esc(a.display_name)}</div>
-              ${delBtn}
+            <div class="agent-top">
+              <div class="agent-title">
+                <span class="pulse-dot ${cls}"></span>
+                <span>${esc(a.display_name)}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="latency-pill">${a.status === 'online' ? `${a.latency_ms ?? '-'} ms` : '离线'}</span>
+                ${delBtn}
+              </div>
             </div>
-            <div class="agent-meta">
-              <div class="meta-line">ID: <code>${esc(a.agent_id)}</code> | 延迟: ${a.latency_ms ?? '-'} ms</div>
-              <div class="meta-line">地址: <code>${esc(a.url)}${esc(a.endpoint)}</code></div>
-              <div class="meta-line">引擎 / 模型: <code>${esc(a.backend || '-')}</code> / <code>${esc(a.model || '-')}</code></div>
-              <div class="bot-row">${botHtml}${openLink}</div>
-              ${errHtml}
+            <div class="agent-info">
+              <div>接口: <code>${esc(a.url)}${esc(a.endpoint)}</code></div>
+              <div>模型: <code>${esc(a.backend || '-')} · ${esc(a.model || '-')}</code></div>
+            </div>
+            ${errHtml}
+            <div class="agent-footer">
+              ${botHtml}
+              ${openLink}
             </div>
           </div>`;
       }).join('');
     }
+
     function renderAudit(stats) {
       if (!stats) return;
-      document.getElementById('kpiCalls').textContent = stats.total_delegated_calls ?? 0;
-      document.getElementById('kpiTokens').textContent = stats.grand_total_tokens ?? 0;
-      document.getElementById('auditSummary').textContent =
-        `小秘书已对话 ${stats.supervisor_turns} 轮 (Token ${stats.supervisor_tokens}) | HTTP 派活 ${stats.total_delegated_calls} 次 | 成功率 ${(stats.success_rate * 100).toFixed(1)}%`;
+      document.getElementById('kpiCalls').textContent = fmtNum(stats.total_delegated_calls);
+      document.getElementById('kpiTokens').textContent = fmtNum(stats.grand_total_tokens);
+      document.getElementById('statTurns').textContent = fmtNum(stats.supervisor_turns);
+      document.getElementById('statSupTok').textContent = fmtNum(stats.supervisor_tokens);
+      document.getElementById('statSubTok').textContent = fmtNum(stats.delegated_tokens);
+      const pct = Math.round((stats.success_rate ?? 1) * 100);
+      document.getElementById('auditRateBadge').textContent = `成功率 ${pct}%`;
+      document.getElementById('rateFill').style.width = `${pct}%`;
+
       const rows = stats.recent_calls || [];
-      const tbody = document.getElementById('auditTableBody');
+      const feed = document.getElementById('auditFeed');
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="7" style="color:#64748b;">尚无派活记录</td></tr>';
+        feed.innerHTML = '<div class="empty-audit">暂无 HTTP 派活记录，在左侧发一句指令试试吧</div>';
         return;
       }
-      tbody.innerHTML = rows.map(r => `
-        <tr>
-          <td>${esc(r.timestamp)}</td>
-          <td>${esc(r.target_agent_id)}</td>
-          <td>${esc(r.endpoint)}</td>
-          <td>${r.ok ? '✅ 成功' : '❌ 失败'}</td>
-          <td>${esc(r.duration_ms)} ms</td>
-          <td>${esc(r.tokens)}</td>
-          <td>${esc(r.ok ? r.summary : r.error)}</td>
-        </tr>`).join('');
+      feed.innerHTML = rows.map(r => `
+        <div class="audit-item">
+          <div class="audit-item-top">
+            <span>${r.ok ? '🟢' : '🔴'} ${esc(r.target_agent_id)} <span style="font-weight:500;color:var(--text-muted);">${esc(r.endpoint)}</span></span>
+            <span class="pill">${esc(r.duration_ms)} ms · ${fmtNum(r.tokens)} tok</span>
+          </div>
+          <div class="audit-item-sub" title="${esc(r.ok ? r.summary : r.error)}">${esc(r.timestamp)} · ${esc(r.ok ? r.summary : r.error)}</div>
+        </div>`).join('');
     }
+
     async function refreshHealth() {
       try {
         const r = await fetch('/health');
         const h = await r.json();
-        document.getElementById('kpiModel').textContent = h.model || '-';
+        document.getElementById('kpiModel').textContent = `${h.backend || 'acp'} · ${h.model || '-'}`;
+        const alias = MODEL_VALUE_TO_ALIAS[h.model];
+        if (alias) document.getElementById('modelSelect').value = alias;
       } catch (e) {}
     }
-    async function refreshRegistry() {
+
+    async function refreshRegistry(notify = false) {
       refreshHealth();
-      const res = await fetch('/api/registry');
-      const data = await res.json();
-      renderRegistry(data.agents || []);
-      renderAudit(data.audit_stats);
+      try {
+        const res = await fetch('/api/registry');
+        const data = await res.json();
+        renderRegistry(data.agents || []);
+        renderAudit(data.audit_stats);
+        if (notify) showToast('子 Agent 状态已刷新');
+      } catch (e) {
+        if (notify) showToast('刷新失败: ' + e.message, true);
+      }
     }
+
     async function syncAllModels() {
       const sel = document.getElementById('modelSelect').value;
       const btn = document.getElementById('syncModelBtn');
@@ -520,41 +1230,132 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
         if (!res.ok) throw new Error(data.detail || '切换失败');
         await refreshRegistry();
         const okCount = (data.workers || []).filter(w => w.ok).length;
-        alert(`已将小秘书与 ${okCount}/${(data.workers || []).length} 个子 Agent 切换为 ${data.model}`);
+        showToast(`全网已切换至 ${data.model}（子 Agent ${okCount}/${(data.workers || []).length}）`);
       } catch (err) {
-        alert('切换失败: ' + err.message);
+        showToast('切换失败: ' + err.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = '一键同步全网模型';
+        btn.textContent = '同步全网';
       }
     }
+
     async function registerAgent() {
       const url = document.getElementById('newAgentUrl').value.trim();
       const alias = document.getElementById('newAgentAlias').value.trim() || null;
-      if (!url) return alert('请输入子 Agent 的 HTTP 地址');
+      if (!url) return showToast('请输入子 Agent 的 HTTP 地址', true);
       const res = await fetch('/api/registry/register', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({url, alias})
       });
       const data = await res.json();
-      if (!res.ok) return alert(data.detail || '注册失败');
+      if (!res.ok) return showToast(data.detail || '注册失败', true);
       document.getElementById('newAgentUrl').value = '';
       document.getElementById('newAgentAlias').value = '';
+      document.getElementById('registerDrawer').classList.remove('open');
+      showToast(`已注册子 Agent: ${data.agent.agent_id}`);
       refreshRegistry();
     }
+
     async function unregisterAgent(id) {
       await fetch(`/api/registry/${encodeURIComponent(id)}`, {method: 'DELETE'});
+      showToast(`已移除子 Agent: ${id}`);
       refreshRegistry();
     }
+
+    function clearChat() {
+      const stream = document.getElementById('chatStream');
+      stream.querySelectorAll('.msg-row').forEach(el => el.remove());
+      const welcome = document.getElementById('welcomeBox');
+      if (welcome) welcome.style.display = '';
+    }
+
+    function usePreset(q) {
+      const input = document.getElementById('questionInput');
+      input.value = q;
+      autoResize(input);
+      askSupervisor();
+    }
+
+    function autoResize(el) {
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 140) + 'px';
+    }
+
+    function appendUserMessage(text) {
+      const welcome = document.getElementById('welcomeBox');
+      if (welcome) welcome.style.display = 'none';
+      const stream = document.getElementById('chatStream');
+      const row = document.createElement('div');
+      row.className = 'msg-row user';
+      row.innerHTML = `<div class="user-bubble">${esc(text)}</div>`;
+      stream.appendChild(row);
+      stream.scrollTop = stream.scrollHeight;
+    }
+
+    function appendAssistantPlaceholder() {
+      const stream = document.getElementById('chatStream');
+      const row = document.createElement('div');
+      row.className = 'msg-row assistant';
+      row.innerHTML = `
+        <div class="assistant-card">
+          <div class="assistant-head">
+            <span class="assistant-who">🧭 总控小秘书</span>
+            <span class="pill">调度推理中...</span>
+          </div>
+          <div class="typing"><span></span><span></span><span></span></div>
+        </div>`;
+      stream.appendChild(row);
+      stream.scrollTop = stream.scrollHeight;
+      return row;
+    }
+
+    function fillAssistantMessage(row, data) {
+      const trace = data.trace || [];
+      const tokens = data.tokens || {};
+      const traceHtml = trace.length ? `
+        <details class="trace-details" open>
+          <summary>
+            <span>⚡ 调度轨迹（共 ${trace.length} 步）</span>
+            <span class="pill">DE ${fmtNum(tokens.de_service)} · DA ${fmtNum(tokens.da_service)}</span>
+          </summary>
+          <div class="trace-list">
+            ${trace.map(t => `
+              <div class="trace-step">
+                <span class="step-badge ${t.ok ? 'ok' : 'fail'}">#${t.step}</span>
+                <div><strong>${esc(t.tool)}</strong> <span style="opacity:.75;">(${esc(t.service)})</span><br/>${esc(t.result_summary)}</div>
+              </div>`).join('')}
+          </div>
+        </details>` : '';
+
+      row.innerHTML = `
+        <div class="assistant-card">
+          <div class="assistant-head">
+            <span class="assistant-who">🧭 总控小秘书</span>
+            <div class="meta-pills">
+              <span class="pill">${esc(data.model || '-')}</span>
+              <span class="pill">${fmtNum(tokens.turn_total || 0)} tokens</span>
+            </div>
+          </div>
+          ${traceHtml}
+          <div class="md-body">${renderMarkdown(data.answer || '')}</div>
+        </div>`;
+      const stream = document.getElementById('chatStream');
+      stream.scrollTop = stream.scrollHeight;
+    }
+
     async function askSupervisor() {
-      const q = document.getElementById('questionInput').value.trim();
+      const input = document.getElementById('questionInput');
+      const q = input.value.trim();
       if (!q) return;
       const btn = document.getElementById('askBtn');
       btn.disabled = true;
-      btn.textContent = '小秘书调度中...';
-      document.getElementById('conciergeOut').style.display = 'block';
-      document.getElementById('traceBox').innerHTML = '<div class="trace-item">正在规划并调用子 Agent...</div>';
-      document.getElementById('answerBox').textContent = '等待汇总中...';
+      btn.textContent = '调度中...';
+      input.value = '';
+      autoResize(input);
+
+      appendUserMessage(q);
+      const pendingRow = appendAssistantPlaceholder();
+
       try {
         const res = await fetch('/api/concierge/ask', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -562,21 +1363,32 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || '执行失败');
-        const trace = data.trace || [];
-        document.getElementById('traceBox').innerHTML = trace.map(t => {
-          const cls = !t.ok ? 'fail' : (t.type === 'http_delegate' ? 'delegate' : '');
-          return `<div class="trace-item ${cls}">[第 ${t.step} 步] ${esc(t.service)} -> ${esc(t.tool)} | ${esc(t.result_summary)}</div>`;
-        }).join('') || '<div class="trace-item">本轮未派活子 Agent，直接回答。</div>';
-        document.getElementById('answerBox').textContent = data.answer || '';
+        fillAssistantMessage(pendingRow, data);
         renderRegistry(data.registry_snapshot || []);
         renderAudit(data.audit_stats);
       } catch (err) {
-        document.getElementById('answerBox').textContent = '❌ ' + err.message;
+        pendingRow.innerHTML = `
+          <div class="assistant-card" style="border-color:var(--err-border);">
+            <div class="assistant-head"><span class="assistant-who">🧭 总控小秘书</span><span class="step-badge fail">执行失败</span></div>
+            <div class="md-body" style="color:var(--err);">❌ ${esc(err.message)}</div>
+          </div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '交给总控小秘书';
+        btn.textContent = '发送 ↵';
+        input.focus();
       }
     }
+
+    const qEl = document.getElementById('questionInput');
+    qEl.addEventListener('input', () => autoResize(qEl));
+    qEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        askSupervisor();
+      }
+    });
+
+    initTheme();
     refreshRegistry();
   </script>
 </body>
