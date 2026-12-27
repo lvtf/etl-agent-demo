@@ -17,14 +17,23 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
+import inspect
+import json
 import os
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+import sqlite3
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+import uuid
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from acp_agent_backend import (
+    ACP_MODEL_ALIASES,
     DEFAULT_ACP_MODEL,
     PROJECT_ROOT,
     RECOMMENDED_ACP_MODELS,
@@ -43,6 +52,459 @@ from agent_registry_core import (
 )
 
 DEFAULT_MODEL_NAME = DEFAULT_ACP_MODEL
+DEFAULT_HISTORY_DB_PATH = Path(
+    os.environ.get("SUPERVISOR_HISTORY_DB", str(PROJECT_ROOT / "data" / "supervisor_history.db"))
+)
+
+_MODEL_CATALOG_GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
+    (
+        "Gemini Neon（旗舰主力）",
+        [
+            ("gemini-4-neon-low", "Gemini Neon (Low)"),
+            ("gemini-4-neon-medium", "Gemini Neon (Medium) · 推荐"),
+            ("gemini-4-neon-high", "Gemini Neon (High)"),
+            ("gemini-4-neon-xhigh", "Gemini Neon (XHigh)"),
+        ],
+    ),
+    (
+        "Gemini Carbon（前沿深度）",
+        [
+            ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+            ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+            ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+        ],
+    ),
+    (
+        "Gemini Helium（极速轻量）",
+        [
+            ("gemini-helium-low", "Gemini Helium (Low)"),
+            ("gemini-helium-medium", "Gemini Helium (Medium)"),
+            ("gemini-helium-high", "Gemini Helium (High)"),
+        ],
+    ),
+    (
+        "Gemini Hydrogen（高吞吐）",
+        [
+            ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+            ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)"),
+        ],
+    ),
+    (
+        "Claude Opus 5.5（顶级推理）",
+        [
+            ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+            ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium) · 推荐"),
+            ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+        ],
+    ),
+    (
+        "Claude Sonnet 5.5（均衡高质）",
+        [
+            ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+            ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+            ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+        ],
+    ),
+    (
+        "Orchestrator（多步编排）",
+        [
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+        ],
+    ),
+]
+
+
+def build_acp_model_catalog() -> Dict[str, Any]:
+    """基于 acp_agent_backend 的模型别名与推荐清单构建按系列分组的完整可选模型目录。"""
+    recommended_ids = {item["model_id"]: item for item in RECOMMENDED_ACP_MODELS}
+    id_to_alias: Dict[str, str] = {}
+    for alias, model_id in ACP_MODEL_ALIASES.items():
+        # 优先保留更短/语义更清晰的别名（例如 neon / neon-high）
+        if model_id not in id_to_alias or len(alias) < len(id_to_alias[model_id]):
+            id_to_alias[model_id] = alias
+
+    groups: List[Dict[str, Any]] = []
+    flat_models: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for group_name, entries in _MODEL_CATALOG_GROUPS:
+        group_items: List[Dict[str, Any]] = []
+        for model_id, label in entries:
+            if model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            rec = recommended_ids.get(model_id)
+            item = {
+                "model_id": model_id,
+                "alias": (rec["alias"] if rec else id_to_alias.get(model_id, model_id)),
+                "label": label,
+                "desc": (rec["desc"] if rec else label),
+                "recommended": bool(rec),
+                "group": group_name,
+            }
+            group_items.append(item)
+            flat_models.append(item)
+        if group_items:
+            groups.append({"group": group_name, "models": group_items})
+
+    # 兜底收录 ACP_MODEL_ALIASES 中任何新增但未手动归类的模型
+    extra_items: List[Dict[str, Any]] = []
+    for alias, model_id in ACP_MODEL_ALIASES.items():
+        if model_id in seen_ids:
+            continue
+        seen_ids.add(model_id)
+        item = {
+            "model_id": model_id,
+            "alias": alias,
+            "label": model_id,
+            "desc": model_id,
+            "recommended": False,
+            "group": "其他高阶模型",
+        }
+        extra_items.append(item)
+        flat_models.append(item)
+    if extra_items:
+        groups.append({"group": "其他高阶模型", "models": extra_items})
+
+    return {
+        "default_model": DEFAULT_MODEL_NAME,
+        "groups": groups,
+        "models": flat_models,
+        "aliases": dict(ACP_MODEL_ALIASES),
+    }
+
+
+class SupervisorHistoryStore:
+    """小秘书对话与派活历史的本地 SQLite 持久化存储（重启服务不丢失）。"""
+
+    def __init__(self, db_path: Optional[Union[str, Path]] = None) -> None:
+        self.db_path = Path(db_path) if db_path is not None else DEFAULT_HISTORY_DB_PATH
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS supervisor_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'done',
+                        timestamp TEXT NOT NULL,
+                        question TEXT NOT NULL,
+                        answer TEXT NOT NULL DEFAULT '',
+                        elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                        total_tokens INTEGER NOT NULL DEFAULT 0,
+                        tokens_json TEXT NOT NULL DEFAULT '{}',
+                        model TEXT NOT NULL DEFAULT '',
+                        backend TEXT NOT NULL DEFAULT '',
+                        trace_json TEXT NOT NULL DEFAULT '[]',
+                        error TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                existing_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(supervisor_history)").fetchall()
+                }
+                if "task_id" not in existing_cols:
+                    conn.execute("ALTER TABLE supervisor_history ADD COLUMN task_id TEXT NOT NULL DEFAULT ''")
+                if "status" not in existing_cols:
+                    conn.execute("ALTER TABLE supervisor_history ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
+                if "error" not in existing_cols:
+                    conn.execute("ALTER TABLE supervisor_history ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+                conn.commit()
+
+    def _row_to_item(self, row: sqlite3.Row) -> Dict[str, Any]:
+        try:
+            tokens_dict = json.loads(row["tokens_json"] or "{}")
+        except Exception:
+            tokens_dict = {}
+        try:
+            trace_list = json.loads(row["trace_json"] or "[]")
+        except Exception:
+            trace_list = []
+        row_id = int(row["id"])
+        ts = row["timestamp"] or ""
+        return {
+            "id": row_id,
+            "task_id": row["task_id"] or f"hist-{row_id}",
+            "status": row["status"] or "done",
+            "timestamp": ts,
+            "created_at": ts,
+            "question": row["question"] or "",
+            "answer": row["answer"] or "",
+            "elapsed_ms": int(row["elapsed_ms"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "tokens": tokens_dict if isinstance(tokens_dict, dict) else {},
+            "model": row["model"] or "",
+            "backend": row["backend"] or "",
+            "trace": trace_list if isinstance(trace_list, list) else [],
+            "error": row["error"] or "",
+        }
+
+    def create_task(
+        self,
+        *,
+        question: str,
+        model: str = "",
+        backend: str = "",
+        task_id: Optional[str] = None,
+        timestamp: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        tid = task_id or uuid.uuid4().hex[:12]
+        ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO supervisor_history (
+                        task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                        tokens_json, model, backend, trace_json, error
+                    )
+                    VALUES (?, 'running', ?, ?, '', 0, 0, '{}', ?, ?, '[]', '')
+                    """,
+                    (tid, ts, question, model, backend),
+                )
+                row_id = int(cursor.lastrowid)
+                conn.commit()
+        return {
+            "id": row_id,
+            "task_id": tid,
+            "status": "running",
+            "timestamp": ts,
+            "created_at": ts,
+            "question": question,
+            "answer": "",
+            "elapsed_ms": 0,
+            "total_tokens": 0,
+            "tokens": {},
+            "model": model,
+            "backend": backend,
+            "trace": [],
+            "error": "",
+        }
+
+    def update_trace(self, task_id: str, trace: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        trace_json = json.dumps(list(trace or []), ensure_ascii=False)
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE supervisor_history SET trace_json = ? WHERE task_id = ?",
+                    (trace_json, task_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    """
+                    SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                           tokens_json, model, backend, trace_json, error
+                    FROM supervisor_history
+                    WHERE task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def complete_task(
+        self,
+        task_id: str,
+        *,
+        answer: str,
+        elapsed_ms: int = 0,
+        total_tokens: int = 0,
+        tokens: Optional[Dict[str, Any]] = None,
+        model: str = "",
+        backend: str = "",
+        trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        tokens_json = json.dumps(dict(tokens or {}), ensure_ascii=False)
+        trace_json = json.dumps(list(trace or []), ensure_ascii=False)
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE supervisor_history
+                    SET status = 'done',
+                        answer = ?,
+                        elapsed_ms = ?,
+                        total_tokens = ?,
+                        tokens_json = ?,
+                        model = ?,
+                        backend = ?,
+                        trace_json = ?,
+                        error = ''
+                    WHERE task_id = ?
+                    """,
+                    (answer, int(elapsed_ms), int(total_tokens), tokens_json, model, backend, trace_json, task_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    """
+                    SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                           tokens_json, model, backend, trace_json, error
+                    FROM supervisor_history
+                    WHERE task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def fail_task(
+        self,
+        task_id: str,
+        *,
+        error: str,
+        elapsed_ms: int = 0,
+        trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                if trace is not None:
+                    conn.execute(
+                        """
+                        UPDATE supervisor_history
+                        SET status = 'error', error = ?, elapsed_ms = ?, trace_json = ?
+                        WHERE task_id = ?
+                        """,
+                        (error, int(elapsed_ms), json.dumps(list(trace), ensure_ascii=False), task_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE supervisor_history
+                        SET status = 'error', error = ?, elapsed_ms = ?
+                        WHERE task_id = ?
+                        """,
+                        (error, int(elapsed_ms), task_id),
+                    )
+                conn.commit()
+                row = conn.execute(
+                    """
+                    SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                           tokens_json, model, backend, trace_json, error
+                    FROM supervisor_history
+                    WHERE task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def get_by_task_id(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                           tokens_json, model, backend, trace_json, error
+                    FROM supervisor_history
+                    WHERE task_id = ?
+                    """,
+                    (task_id,),
+                ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def append(
+        self,
+        *,
+        question: str,
+        answer: str,
+        elapsed_ms: int = 0,
+        total_tokens: int = 0,
+        tokens: Optional[Dict[str, Any]] = None,
+        model: str = "",
+        backend: str = "",
+        trace: Optional[List[Dict[str, Any]]] = None,
+        timestamp: Optional[str] = None,
+        task_id: Optional[str] = None,
+        status: str = "done",
+        error: str = "",
+    ) -> Dict[str, Any]:
+        tid = task_id or uuid.uuid4().hex[:12]
+        ts = timestamp or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        tokens_dict = dict(tokens or {})
+        trace_list = list(trace or [])
+        with self._lock:
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO supervisor_history (
+                        task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                        tokens_json, model, backend, trace_json, error
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tid,
+                        status,
+                        ts,
+                        question,
+                        answer,
+                        int(elapsed_ms),
+                        int(total_tokens),
+                        json.dumps(tokens_dict, ensure_ascii=False),
+                        model,
+                        backend,
+                        json.dumps(trace_list, ensure_ascii=False),
+                        error,
+                    ),
+                )
+                row_id = int(cursor.lastrowid)
+                conn.commit()
+        return {
+            "id": row_id,
+            "task_id": tid,
+            "status": status,
+            "timestamp": ts,
+            "created_at": ts,
+            "question": question,
+            "answer": answer,
+            "elapsed_ms": int(elapsed_ms),
+            "total_tokens": int(total_tokens),
+            "tokens": tokens_dict,
+            "model": model,
+            "backend": backend,
+            "trace": trace_list,
+            "error": error,
+        }
+
+    def list_all(self, limit: int = 200) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 1000))
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                           tokens_json, model, backend, trace_json, error
+                    FROM (
+                        SELECT id, task_id, status, timestamp, question, answer, elapsed_ms, total_tokens,
+                               tokens_json, model, backend, trace_json, error
+                        FROM supervisor_history
+                        ORDER BY id DESC
+                        LIMIT ?
+                    )
+                    ORDER BY id ASC
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+        return [self._row_to_item(row) for row in rows]
+
+    def clear(self, keep_running: bool = False) -> int:
+        with self._lock:
+            with self._connect() as conn:
+                if keep_running:
+                    cursor = conn.execute("DELETE FROM supervisor_history WHERE status != 'running'")
+                else:
+                    cursor = conn.execute("DELETE FROM supervisor_history")
+                deleted = int(cursor.rowcount or 0)
+                conn.commit()
+        return deleted
 
 
 class ConciergeAskRequest(BaseModel):
@@ -52,6 +514,10 @@ class ConciergeAskRequest(BaseModel):
 class SetModelRequest(BaseModel):
     model: str = Field(..., min_length=1, description="目标高阶模型 ID 或快捷别名")
     sync_workers: bool = Field(default=False, description="是否同步热切换所有已注册子 Agent 的模型")
+
+
+class SetWorkerModelRequest(BaseModel):
+    model: str = Field(..., min_length=1, description="目标子 Agent 的高阶模型 ID 或快捷别名")
 
 
 class RegisterAgentRequest(BaseModel):
@@ -82,7 +548,17 @@ class SupervisorConciergeRunner:
         self._lock = asyncio.Lock()
         self._agent: Optional[Any] = None
         self._trace_sink: List[Dict[str, Any]] = []
+        self._on_trace_update: Optional[Callable[[List[Dict[str, Any]]], None]] = None
         self._turn_worker_tokens: Dict[str, int] = {"de_service": 0, "da_service": 0}
+
+    def _append_trace(self, entry: Dict[str, Any]) -> None:
+        self._trace_sink.append(entry)
+        cb = self._on_trace_update
+        if cb is not None:
+            try:
+                cb(list(self._trace_sink))
+            except Exception:
+                pass
 
     async def set_model(self, model_name: str) -> str:
         normalized = normalize_model_name(model_name, self.backend)
@@ -106,7 +582,7 @@ class SupervisorConciergeRunner:
             roster_text = runner.registry.build_supervisor_roster_prompt()
             summary = f"已探测 {len(agents)} 个子 Agent，在线 {online_count} 个"
             print(f"  [总控小秘书 :8000] <<< [控制面] list_registered_agents -> {summary}", flush=True)
-            runner._trace_sink.append(
+            runner._append_trace(
                 {
                     "step": len(runner._trace_sink) + 1,
                     "type": "control_plane",
@@ -140,7 +616,7 @@ class SupervisorConciergeRunner:
                 if ok
                 else f"离线/失败: {res.get('error')}"
             )
-            runner._trace_sink.append(
+            runner._append_trace(
                 {
                     "step": len(runner._trace_sink) + 1,
                     "type": "http_delegate",
@@ -175,7 +651,7 @@ class SupervisorConciergeRunner:
                 if ok
                 else f"离线/失败: {res.get('error')}"
             )
-            runner._trace_sink.append(
+            runner._append_trace(
                 {
                     "step": len(runner._trace_sink) + 1,
                     "type": "http_delegate",
@@ -196,7 +672,7 @@ class SupervisorConciergeRunner:
                 f"派活总次数={stats['total_delegated_calls']}, "
                 f"成功率={stats['success_rate']:.1%}, 累计总 Token={stats['grand_total_tokens']}"
             )
-            runner._trace_sink.append(
+            runner._append_trace(
                 {
                     "step": len(runner._trace_sink) + 1,
                     "type": "control_plane",
@@ -241,25 +717,32 @@ class SupervisorConciergeRunner:
         self._agent = agent
         return agent
 
-    async def ask(self, question: str) -> Dict[str, Any]:
+    async def ask(
+        self,
+        question: str,
+        on_trace: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+    ) -> Dict[str, Any]:
         async with self._lock:
             print(
                 f"\n🧭 [总控小秘书 :8000] 收到指令 (backend={self.backend}, model={self.model_name}): {question}",
                 flush=True,
             )
             self._trace_sink.clear()
+            self._on_trace_update = on_trace
             self._turn_worker_tokens = {"de_service": 0, "da_service": 0}
+            try:
+                registry_snapshot = await asyncio.to_thread(self.registry.refresh_all)
+                roster_prompt = self.registry.build_supervisor_roster_prompt()
+                agent = await self._ensure_agent()
 
-            registry_snapshot = await asyncio.to_thread(self.registry.refresh_all)
-            roster_prompt = self.registry.build_supervisor_roster_prompt()
-            agent = await self._ensure_agent()
-
-            prompt = (
-                f"【当前子 Agent 在线状态快照（0 Token 探测）】\n{roster_prompt}\n\n"
-                f"【用户指令】\n{question}\n\n"
-                "请自主决定是否派活给 DE / DA 子 Agent，并汇总清晰答复。"
-            )
-            result = await agent.ask(prompt)
+                prompt = (
+                    f"【当前子 Agent 在线状态快照（0 Token 探测）】\n{roster_prompt}\n\n"
+                    f"【用户指令】\n{question}\n\n"
+                    "请自主决定是否派活给 DE / DA 子 Agent，并汇总清晰答复。"
+                )
+                result = await agent.ask(prompt)
+            finally:
+                self._on_trace_update = None
 
             sup_tokens = result.total_tokens
             self.ledger.record_supervisor_turn(sup_tokens)
@@ -443,7 +926,7 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
     }
     .model-bar select {
       border: 0; background: transparent; padding: 5px 8px; font-size: 12.5px; font-weight: 600;
-      box-shadow: none;
+      box-shadow: none; max-width: 230px;
     }
 
     .btn {
@@ -586,6 +1069,12 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       box-shadow: 0 6px 16px -6px rgba(79, 70, 229, 0.45);
       white-space: pre-wrap;
       word-break: break-word;
+    }
+    .msg-time {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      padding: 0 4px;
     }
 
     .assistant-card {
@@ -742,13 +1231,27 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       color: var(--text-secondary); font-variant-numeric: tabular-nums;
     }
     .agent-info {
-      margin-top: 8px; display: flex; flex-direction: column; gap: 4px;
+      margin-top: 8px; display: flex; flex-direction: column; gap: 6px;
       font-size: 12px; color: var(--text-secondary);
     }
     .agent-info code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11.5px; background: var(--inline-code-bg);
       padding: 1px 5px; border-radius: 5px; color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .agent-model-row {
+      display: flex; align-items: center; gap: 6px; width: 100%;
+    }
+    .agent-model-select {
+      flex: 1; min-width: 0; max-width: 100%;
+      padding: 4px 8px; font-size: 12px; font-weight: 600;
+      border-radius: 7px; background: var(--surface-solid);
+      border: 1px solid var(--border-strong); color: var(--text);
+      text-overflow: ellipsis;
+    }
+    .agent-model-select:disabled {
+      opacity: 0.55; cursor: not-allowed; background: var(--surface-hover);
     }
     .agent-footer {
       margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border);
@@ -818,6 +1321,15 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
 
     /* Typing Dots & Toast */
     .typing { display: inline-flex; align-items: center; gap: 5px; padding: 4px 0; }
+    .running-hint {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 13px; color: var(--text-secondary); padding: 4px 0;
+    }
+    .status-pill-running {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+      border: 1px solid rgba(99, 102, 241, 0.25);
+    }
     .typing span {
       width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
       animation: bounce 1.2s infinite ease-in-out;
@@ -863,15 +1375,10 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="model-bar">
-        <select id="modelSelect" title="选择高阶模型">
-          <option value="neon">Gemini Neon (Medium)</option>
-          <option value="neon-high">Gemini Neon (High)</option>
-          <option value="opus">Claude Opus 5.5</option>
-          <option value="sonnet">Claude Sonnet 5.5</option>
-          <option value="carbon">Gemini Carbon</option>
-          <option value="helium">Gemini Helium</option>
+        <select id="modelSelect" title="选择小秘书自身高阶模型（切换后立即生效）" onchange="switchSupervisorModel(this.value)">
+          <option value="">加载模型清单中...</option>
         </select>
-        <button id="syncModelBtn" class="btn btn-primary btn-sm" onclick="syncAllModels()">同步全网</button>
+        <button id="syncModelBtn" class="btn btn-primary btn-sm" title="将当前所选模型一键同步给小秘书及所有在线子 Agent" onclick="syncAllModels()">同步全网</button>
       </div>
 
       <button class="btn btn-icon" title="刷新所有子 Agent 状态" onclick="refreshRegistry(true)">↻</button>
@@ -992,14 +1499,12 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
   <div class="toast" id="toast"></div>
 
   <script>
-    const MODEL_VALUE_TO_ALIAS = {
-      'gemini-4-neon-medium': 'neon',
-      'gemini-4-neon-high': 'neon-high',
-      'claude-opus-5-5-medium': 'opus',
-      'claude-sonnet-5-5-medium': 'sonnet',
-      'gemini-4-carbon-medium': 'carbon',
-      'gemini-helium-medium': 'helium'
-    };
+    const HISTORY_STORAGE_KEY = 'supervisor_chat_history_v1';
+    let modelCatalogGroups = [];
+    let currentSupervisorModel = '';
+    let chatHistoryItems = [];
+    const activePollTimers = new Map();
+    const taskRowElements = new Map();
 
     function esc(s) {
       return String(s ?? '')
@@ -1012,6 +1517,56 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
     function fmtNum(n) {
       const v = Number(n || 0);
       return Number.isFinite(v) ? v.toLocaleString('en-US') : '0';
+    }
+
+    function fmtElapsed(ms) {
+      const v = Number(ms || 0);
+      if (!Number.isFinite(v) || v <= 0) return '';
+      if (v >= 1000) return `${(v / 1000).toFixed(2)} s`;
+      return `${Math.round(v)} ms`;
+    }
+
+    function nowTimestamp() {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function saveLocalHistory(items) {
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items || []));
+      } catch (e) {}
+    }
+
+    function loadLocalHistory() {
+      try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function buildModelOptionsHtml(selectedModelId) {
+      const target = String(selectedModelId || '').trim();
+      const knownIds = new Set();
+      const groupHtml = modelCatalogGroups.map(g => {
+        const opts = (g.models || []).map(m => {
+          knownIds.add(m.model_id);
+          const sel = m.model_id === target ? ' selected' : '';
+          return `<option value="${esc(m.model_id)}"${sel}>${esc(m.label)}</option>`;
+        }).join('');
+        return `<optgroup label="${esc(g.group)}">${opts}</optgroup>`;
+      }).join('');
+
+      if (target && !knownIds.has(target)) {
+        return `<option value="${esc(target)}" selected>${esc(target)} (当前)</option>${groupHtml}`;
+      }
+      if (!groupHtml) {
+        return `<option value="${esc(target)}" selected>${esc(target || '默认模型')}</option>`;
+      }
+      return groupHtml;
     }
 
     let toastTimer = null;
@@ -1127,20 +1682,22 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       const onlineCount = agents.filter(a => a.status === 'online').length;
       document.getElementById('kpiOnline').textContent = `${onlineCount}/${agents.length}`;
       grid.innerHTML = agents.map(a => {
-        const cls = a.status === 'online' ? 'online' : 'offline';
+        const isOnline = a.status === 'online';
+        const cls = isOnline ? 'online' : 'offline';
         const bot = a.feishu_bot || {};
         const botHtml = bot.attached === true
           ? `<span class="bot-badge on">🤖 ${esc(bot.label)}</span>`
           : `<span class="bot-badge off">⚪ ${esc(bot.label || '未挂载飞书')}</span>`;
-        const openLink = a.status === 'online'
+        const openLink = isOnline
           ? `<a class="debug-link" href="${esc(a.url)}/" target="_blank">调试台 ↗</a>`
           : '';
         const delBtn = a.builtin
           ? ''
           : `<button class="btn btn-sm btn-danger" onclick="unregisterAgent('${esc(a.agent_id)}')">移除</button>`;
-        const errHtml = a.status === 'offline'
+        const errHtml = !isOnline
           ? `<div style="color:var(--err);font-size:11.5px;margin-top:6px;">离线原因: ${esc(a.error || '不可达')}</div>`
           : '';
+        const modelOptionsHtml = buildModelOptionsHtml(a.model || '');
         return `
           <div class="agent-card ${cls}">
             <div class="agent-top">
@@ -1149,13 +1706,23 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
                 <span>${esc(a.display_name)}</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
-                <span class="latency-pill">${a.status === 'online' ? `${a.latency_ms ?? '-'} ms` : '离线'}</span>
+                <span class="latency-pill">${isOnline ? `${a.latency_ms ?? '-'} ms` : '离线'}</span>
                 ${delBtn}
               </div>
             </div>
             <div class="agent-info">
               <div>接口: <code>${esc(a.url)}${esc(a.endpoint)}</code></div>
-              <div>模型: <code>${esc(a.backend || '-')} · ${esc(a.model || '-')}</code></div>
+              <div class="agent-model-row">
+                <span class="pill" style="flex-shrink:0;">${esc(a.backend || 'acp')}</span>
+                <select
+                  class="agent-model-select"
+                  data-agent-id="${esc(a.agent_id)}"
+                  data-current-model="${esc(a.model || '')}"
+                  title="${isOnline ? '独立切换该子 Agent 模型' : '节点离线，无法切换模型'}"
+                  ${isOnline ? '' : 'disabled'}
+                  onchange="switchWorkerModel('${esc(a.agent_id)}', this)"
+                >${modelOptionsHtml}</select>
+              </div>
             </div>
             ${errHtml}
             <div class="agent-footer">
@@ -1193,18 +1760,40 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
         </div>`).join('');
     }
 
+    async function loadModelCatalog() {
+      try {
+        const res = await fetch('/api/models');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '获取模型列表失败');
+        modelCatalogGroups = data.groups || [];
+        const active = data.current_model || data.default_model || '';
+        currentSupervisorModel = active;
+        const selectEl = document.getElementById('modelSelect');
+        selectEl.innerHTML = buildModelOptionsHtml(active);
+        if (active) selectEl.value = active;
+      } catch (e) {
+        showToast('加载模型清单失败: ' + e.message, true);
+      }
+    }
+
     async function refreshHealth() {
       try {
         const r = await fetch('/health');
         const h = await r.json();
         document.getElementById('kpiModel').textContent = `${h.backend || 'acp'} · ${h.model || '-'}`;
-        const alias = MODEL_VALUE_TO_ALIAS[h.model];
-        if (alias) document.getElementById('modelSelect').value = alias;
+        if (h.model) {
+          currentSupervisorModel = h.model;
+          const selectEl = document.getElementById('modelSelect');
+          if (modelCatalogGroups.length) {
+            selectEl.innerHTML = buildModelOptionsHtml(h.model);
+          }
+          selectEl.value = h.model;
+        }
       } catch (e) {}
     }
 
     async function refreshRegistry(notify = false) {
-      refreshHealth();
+      await refreshHealth();
       try {
         const res = await fetch('/api/registry');
         const data = await res.json();
@@ -1213,6 +1802,51 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
         if (notify) showToast('子 Agent 状态已刷新');
       } catch (e) {
         if (notify) showToast('刷新失败: ' + e.message, true);
+      }
+    }
+
+    async function switchSupervisorModel(modelId) {
+      if (!modelId) return;
+      const selectEl = document.getElementById('modelSelect');
+      const prev = currentSupervisorModel;
+      selectEl.disabled = true;
+      try {
+        const res = await fetch('/api/model', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({model: modelId, sync_workers: false})
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '切换失败');
+        currentSupervisorModel = data.model;
+        document.getElementById('kpiModel').textContent = `${data.backend || 'acp'} · ${data.model || '-'}`;
+        showToast(`小秘书已切换至 ${data.model}`);
+      } catch (err) {
+        if (prev) selectEl.value = prev;
+        showToast('小秘书切换模型失败: ' + err.message, true);
+      } finally {
+        selectEl.disabled = false;
+      }
+    }
+
+    async function switchWorkerModel(agentId, selectEl) {
+      const targetModel = selectEl.value;
+      const prevModel = selectEl.dataset.currentModel || '';
+      if (!targetModel || targetModel === prevModel) return;
+      selectEl.disabled = true;
+      try {
+        const res = await fetch(`/api/registry/${encodeURIComponent(agentId)}/model`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({model: targetModel})
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '子 Agent 切换失败');
+        showToast(`${agentId} 已切换至 ${data.model}`);
+        await refreshRegistry();
+      } catch (err) {
+        if (prevModel) selectEl.value = prevModel;
+        selectEl.disabled = false;
+        showToast(`${agentId} 切换模型失败: ${err.message}`, true);
+        await refreshRegistry();
       }
     }
 
@@ -1262,14 +1896,69 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       refreshRegistry();
     }
 
-    function clearChat() {
-      const stream = document.getElementById('chatStream');
-      stream.querySelectorAll('.msg-row').forEach(el => el.remove());
-      const welcome = document.getElementById('welcomeBox');
-      if (welcome) welcome.style.display = '';
+    function hasRunningTasks() {
+      return chatHistoryItems.some(item => item && item.status === 'running');
+    }
+
+    function syncComposerState() {
+      const btn = document.getElementById('askBtn');
+      const running = hasRunningTasks();
+      btn.disabled = running;
+      btn.textContent = running ? '推理中...' : '发送 ↵';
+    }
+
+    function stopTaskPolling(taskId) {
+      const timer = activePollTimers.get(taskId);
+      if (timer) {
+        clearTimeout(timer);
+        activePollTimers.delete(taskId);
+      }
+    }
+
+    function stopAllPolling() {
+      activePollTimers.forEach(timer => clearTimeout(timer));
+      activePollTimers.clear();
+    }
+
+    async function clearChat() {
+      const running = hasRunningTasks();
+      const confirmMsg = running
+        ? '当前仍有任务正在后台推理中。确定清空已完成的旧记录吗？（正在运行的任务将保留并继续执行）'
+        : '确定要清空所有对话与派活历史记录吗？确认后将同步清空页面、本地缓存与服务端 SQLite 历史。';
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
+      try {
+        const url = running ? '/api/history?keep_running=true' : '/api/history';
+        const res = await fetch(url, {method: 'DELETE'});
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || '清空服务端历史失败');
+        }
+        if (running) {
+          await loadChatHistory();
+          showToast('已清空历史记录（运行中任务已保留）');
+        } else {
+          stopAllPolling();
+          taskRowElements.clear();
+          chatHistoryItems = [];
+          try { localStorage.removeItem(HISTORY_STORAGE_KEY); } catch (e) {}
+          const stream = document.getElementById('chatStream');
+          stream.querySelectorAll('.msg-row').forEach(el => el.remove());
+          const welcome = document.getElementById('welcomeBox');
+          if (welcome) welcome.style.display = '';
+          syncComposerState();
+          showToast('已清空全部对话历史');
+        }
+      } catch (err) {
+        showToast('清空失败: ' + err.message, true);
+      }
     }
 
     function usePreset(q) {
+      if (hasRunningTasks()) {
+        return showToast('当前有任务正在推理中，请等待本轮完成', true);
+      }
       const input = document.getElementById('questionInput');
       input.value = q;
       autoResize(input);
@@ -1281,42 +1970,29 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       el.style.height = Math.min(el.scrollHeight, 140) + 'px';
     }
 
-    function appendUserMessage(text) {
+    function appendUserMessage(text, timestamp = '') {
       const welcome = document.getElementById('welcomeBox');
       if (welcome) welcome.style.display = 'none';
       const stream = document.getElementById('chatStream');
       const row = document.createElement('div');
       row.className = 'msg-row user';
-      row.innerHTML = `<div class="user-bubble">${esc(text)}</div>`;
-      stream.appendChild(row);
-      stream.scrollTop = stream.scrollHeight;
-    }
-
-    function appendAssistantPlaceholder() {
-      const stream = document.getElementById('chatStream');
-      const row = document.createElement('div');
-      row.className = 'msg-row assistant';
-      row.innerHTML = `
-        <div class="assistant-card">
-          <div class="assistant-head">
-            <span class="assistant-who">🧭 总控小秘书</span>
-            <span class="pill">调度推理中...</span>
-          </div>
-          <div class="typing"><span></span><span></span><span></span></div>
-        </div>`;
+      const timeHtml = timestamp ? `<div class="msg-time">${esc(timestamp)}</div>` : '';
+      row.innerHTML = `<div class="user-bubble">${esc(text)}</div>${timeHtml}`;
       stream.appendChild(row);
       stream.scrollTop = stream.scrollHeight;
       return row;
     }
 
-    function fillAssistantMessage(row, data) {
-      const trace = data.trace || [];
-      const tokens = data.tokens || {};
-      const traceHtml = trace.length ? `
-        <details class="trace-details" open>
+    function buildTraceHtml(trace, tokens, isOpen) {
+      if (!trace || !trace.length) return '';
+      const deTok = (tokens && tokens.de_service) || 0;
+      const daTok = (tokens && tokens.da_service) || 0;
+      const openAttr = isOpen ? ' open' : '';
+      return `
+        <details class="trace-details"${openAttr}>
           <summary>
-            <span>⚡ 调度轨迹（共 ${trace.length} 步）</span>
-            <span class="pill">DE ${fmtNum(tokens.de_service)} · DA ${fmtNum(tokens.da_service)}</span>
+            <span>⚡ 派活追踪（共 ${trace.length} 步）</span>
+            <span class="pill">DE ${fmtNum(deTok)} · DA ${fmtNum(daTok)}</span>
           </summary>
           <div class="trace-list">
             ${trace.map(t => `
@@ -1325,56 +2001,208 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
                 <div><strong>${esc(t.tool)}</strong> <span style="opacity:.75;">(${esc(t.service)})</span><br/>${esc(t.result_summary)}</div>
               </div>`).join('')}
           </div>
-        </details>` : '';
+        </details>`;
+    }
 
-      row.innerHTML = `
-        <div class="assistant-card">
-          <div class="assistant-head">
-            <span class="assistant-who">🧭 总控小秘书</span>
-            <div class="meta-pills">
-              <span class="pill">${esc(data.model || '-')}</span>
-              <span class="pill">${fmtNum(tokens.turn_total || 0)} tokens</span>
+    function fillAssistantMessage(row, data, traceOpen = true) {
+      const status = data.status || 'done';
+      const trace = data.trace || [];
+      const tokens = data.tokens || {};
+      const totalTokens = data.total_tokens ?? tokens.turn_total ?? 0;
+      const ts = data.timestamp || data.created_at || '';
+      const timePill = ts ? `<span class="pill">${esc(ts)}</span>` : '';
+      const elapsedText = fmtElapsed(data.elapsed_ms);
+      const elapsedPill = elapsedText ? `<span class="pill">⏱ ${esc(elapsedText)}</span>` : '';
+
+      if (status === 'running') {
+        const liveTraceHtml = buildTraceHtml(trace, tokens, true);
+        row.innerHTML = `
+          <div class="assistant-card" style="border-color: var(--accent);">
+            <div class="assistant-head">
+              <span class="assistant-who">🧭 总控小秘书</span>
+              <div class="meta-pills">
+                ${timePill}
+                <span class="pill">${esc(data.model || '-')}</span>
+                <span class="status-pill-running">⏳ 思考 / 派活中...</span>
+              </div>
             </div>
-          </div>
-          ${traceHtml}
-          <div class="md-body">${renderMarkdown(data.answer || '')}</div>
-        </div>`;
+            ${liveTraceHtml}
+            <div class="running-hint">
+              <div class="typing"><span></span><span></span><span></span></div>
+              <span>小秘书正在后台推理与派活中（刷新页面会自动续接进度）</span>
+            </div>
+          </div>`;
+      } else if (status === 'error') {
+        const errTraceHtml = buildTraceHtml(trace, tokens, true);
+        row.innerHTML = `
+          <div class="assistant-card" style="border-color:var(--err-border);">
+            <div class="assistant-head">
+              <span class="assistant-who">🧭 总控小秘书</span>
+              <div class="meta-pills">
+                ${timePill}
+                <span class="pill">${esc(data.model || '-')}</span>
+                ${elapsedPill}
+                <span class="step-badge fail">执行失败</span>
+              </div>
+            </div>
+            ${errTraceHtml}
+            <div class="md-body" style="color:var(--err);">❌ ${esc(data.error || '执行失败')}</div>
+          </div>`;
+      } else {
+        const traceHtml = buildTraceHtml(trace, tokens, traceOpen);
+        row.innerHTML = `
+          <div class="assistant-card">
+            <div class="assistant-head">
+              <span class="assistant-who">🧭 总控小秘书</span>
+              <div class="meta-pills">
+                ${timePill}
+                <span class="pill">${esc(data.model || '-')}</span>
+                ${elapsedPill}
+                <span class="pill">${fmtNum(totalTokens)} tokens</span>
+              </div>
+            </div>
+            ${traceHtml}
+            <div class="md-body">${renderMarkdown(data.answer || '')}</div>
+          </div>`;
+      }
       const stream = document.getElementById('chatStream');
       stream.scrollTop = stream.scrollHeight;
     }
 
+    function upsertHistoryItem(task) {
+      const idx = chatHistoryItems.findIndex(x => x.task_id === task.task_id);
+      if (idx >= 0) {
+        chatHistoryItems[idx] = task;
+      } else {
+        chatHistoryItems.push(task);
+      }
+      saveLocalHistory(chatHistoryItems);
+    }
+
+    function startTaskPolling(taskId) {
+      if (!taskId || activePollTimers.has(taskId)) return;
+
+      const pollOnce = async () => {
+        try {
+          const res = await fetch(`/api/concierge/tasks/${encodeURIComponent(taskId)}`);
+          if (res.status === 404) {
+            stopTaskPolling(taskId);
+            syncComposerState();
+            return;
+          }
+          const data = await res.json();
+          if (res.ok && data.task) {
+            const task = data.task;
+            upsertHistoryItem(task);
+            const row = taskRowElements.get(taskId);
+            if (row) {
+              fillAssistantMessage(row, task, task.status === 'running' ? true : true);
+            }
+            if (task.status === 'done' || task.status === 'error') {
+              stopTaskPolling(taskId);
+              if (data.audit_stats) renderAudit(data.audit_stats);
+              refreshRegistry();
+              syncComposerState();
+              return;
+            }
+          }
+        } catch (e) {
+          // 网络抖动时保留轮询，下一拍继续重试
+        }
+        const nextTimer = setTimeout(pollOnce, 1000);
+        activePollTimers.set(taskId, nextTimer);
+      };
+
+      const initialTimer = setTimeout(pollOnce, 1000);
+      activePollTimers.set(taskId, initialTimer);
+    }
+
+    function renderChatHistory(items) {
+      stopAllPolling();
+      taskRowElements.clear();
+      const stream = document.getElementById('chatStream');
+      stream.querySelectorAll('.msg-row').forEach(el => el.remove());
+      const welcome = document.getElementById('welcomeBox');
+      if (!items || !items.length) {
+        if (welcome) welcome.style.display = '';
+        syncComposerState();
+        return;
+      }
+      if (welcome) welcome.style.display = 'none';
+      items.forEach(item => {
+        appendUserMessage(item.question || '', item.timestamp || item.created_at || '');
+        const row = document.createElement('div');
+        row.className = 'msg-row assistant';
+        if (item.task_id) {
+          row.dataset.taskId = item.task_id;
+          taskRowElements.set(item.task_id, row);
+        }
+        stream.appendChild(row);
+        const isRunning = item.status === 'running';
+        fillAssistantMessage(row, item, isRunning);
+        if (isRunning && item.task_id) {
+          startTaskPolling(item.task_id);
+        }
+      });
+      syncComposerState();
+      stream.scrollTop = stream.scrollHeight;
+    }
+
+    async function loadChatHistory() {
+      let items = [];
+      try {
+        const res = await fetch('/api/history');
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.items)) {
+          items = data.items;
+          saveLocalHistory(items);
+        } else {
+          items = loadLocalHistory();
+        }
+      } catch (e) {
+        items = loadLocalHistory();
+      }
+      chatHistoryItems = items;
+      renderChatHistory(chatHistoryItems);
+    }
+
     async function askSupervisor() {
+      if (hasRunningTasks()) {
+        return showToast('当前有任务正在推理中，请稍候完成后再发新指令', true);
+      }
       const input = document.getElementById('questionInput');
       const q = input.value.trim();
       if (!q) return;
       const btn = document.getElementById('askBtn');
       btn.disabled = true;
-      btn.textContent = '调度中...';
+      btn.textContent = '提交中...';
       input.value = '';
       autoResize(input);
 
-      appendUserMessage(q);
-      const pendingRow = appendAssistantPlaceholder();
-
       try {
-        const res = await fetch('/api/concierge/ask', {
+        const res = await fetch('/api/concierge/tasks', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({question: q})
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || '执行失败');
-        fillAssistantMessage(pendingRow, data);
-        renderRegistry(data.registry_snapshot || []);
-        renderAudit(data.audit_stats);
+        if (!res.ok || !data.task) throw new Error(data.detail || '提交任务失败');
+
+        const task = data.task;
+        upsertHistoryItem(task);
+        appendUserMessage(task.question, task.timestamp || task.created_at || nowTimestamp());
+        const row = document.createElement('div');
+        row.className = 'msg-row assistant';
+        row.dataset.taskId = task.task_id;
+        taskRowElements.set(task.task_id, row);
+        document.getElementById('chatStream').appendChild(row);
+        fillAssistantMessage(row, task, true);
+
+        syncComposerState();
+        startTaskPolling(task.task_id);
       } catch (err) {
-        pendingRow.innerHTML = `
-          <div class="assistant-card" style="border-color:var(--err-border);">
-            <div class="assistant-head"><span class="assistant-who">🧭 总控小秘书</span><span class="step-badge fail">执行失败</span></div>
-            <div class="md-body" style="color:var(--err);">❌ ${esc(err.message)}</div>
-          </div>`;
+        showToast('提交失败: ' + err.message, true);
+        syncComposerState();
       } finally {
-        btn.disabled = false;
-        btn.textContent = '发送 ↵';
         input.focus();
       }
     }
@@ -1388,8 +2216,13 @@ SUPERVISOR_WEB_UI_HTML = r"""<!DOCTYPE html>
       }
     });
 
-    initTheme();
-    refreshRegistry();
+    async function initApp() {
+      initTheme();
+      await loadModelCatalog();
+      await Promise.all([refreshRegistry(), loadChatHistory()]);
+    }
+
+    initApp();
   </script>
 </body>
 </html>
@@ -1400,20 +2233,87 @@ def create_supervisor_app(
     registry: Optional[AgentRegistry] = None,
     ledger: Optional[CallAuditLedger] = None,
     runner: Optional[Any] = None,
+    history_store: Optional[SupervisorHistoryStore] = None,
+    history_db_path: Optional[Union[str, Path]] = None,
 ) -> FastAPI:
     reg = registry if registry is not None else AgentRegistry()
     audit_ledger = ledger if ledger is not None else CallAuditLedger()
     sup_runner = runner if runner is not None else SupervisorConciergeRunner(registry=reg, ledger=audit_ledger)
+    store = history_store if history_store is not None else SupervisorHistoryStore(db_path=history_db_path)
+    active_bg_tasks: Dict[str, asyncio.Task] = {}
+
+    async def _invoke_runner_ask(
+        question: str,
+        on_trace: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
+    ) -> Dict[str, Any]:
+        ask_fn = sup_runner.ask
+        try:
+            sig = inspect.signature(ask_fn)
+            if "on_trace" in sig.parameters:
+                return await ask_fn(question=question, on_trace=on_trace)
+        except (TypeError, ValueError):
+            pass
+        return await ask_fn(question=question)
+
+    async def _run_background_task(task_id: str, question: str) -> None:
+        t0 = time.perf_counter()
+
+        def _on_trace(trace_snapshot: List[Dict[str, Any]]) -> None:
+            store.update_trace(task_id, trace_snapshot)
+
+        try:
+            payload = await _invoke_runner_ask(question=question, on_trace=_on_trace)
+            elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            tokens_dict = payload.get("tokens") or {}
+            total_tokens = int(tokens_dict.get("turn_total") or 0)
+            model_used = payload.get("model") or getattr(sup_runner, "model_name", DEFAULT_MODEL_NAME)
+            backend_used = payload.get("backend") or getattr(sup_runner, "backend", resolve_agent_backend())
+            trace_list = payload.get("trace") or []
+            await asyncio.to_thread(
+                store.complete_task,
+                task_id,
+                answer=str(payload.get("answer") or ""),
+                elapsed_ms=elapsed_ms,
+                total_tokens=total_tokens,
+                tokens=tokens_dict,
+                model=model_used,
+                backend=backend_used,
+                trace=trace_list,
+            )
+        except asyncio.CancelledError:
+            elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            await asyncio.to_thread(
+                store.fail_task,
+                task_id,
+                error="服务关闭，任务已取消",
+                elapsed_ms=elapsed_ms,
+            )
+            raise
+        except Exception as exc:
+            elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            await asyncio.to_thread(
+                store.fail_task,
+                task_id,
+                error=str(exc),
+                elapsed_ms=elapsed_ms,
+            )
+        finally:
+            active_bg_tasks.pop(task_id, None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
+        for bg_task in list(active_bg_tasks.values()):
+            if not bg_task.done():
+                bg_task.cancel()
+        if active_bg_tasks:
+            await asyncio.gather(*list(active_bg_tasks.values()), return_exceptions=True)
         if hasattr(sup_runner, "close"):
             await sup_runner.close()
 
     app = FastAPI(
         title="个人总控小秘书 & 子 Agent 调度控制台",
-        version="2.0.0",
+        version="2.1.0",
         lifespan=lifespan,
     )
 
@@ -1432,6 +2332,54 @@ def create_supervisor_app(
             "acp_ready": bool(find_agy_binary()),
             "registered_agents_count": len(agents),
             "online_agents_count": sum(1 for a in agents if a["status"] == "online"),
+        }
+
+    @app.get("/api/models")
+    async def api_models() -> Dict[str, Any]:
+        catalog = build_acp_model_catalog()
+        return {
+            "ok": True,
+            "current_model": getattr(sup_runner, "model_name", DEFAULT_MODEL_NAME),
+            **catalog,
+        }
+
+    @app.get("/api/history")
+    async def api_get_history(limit: int = 200) -> Dict[str, Any]:
+        items = await asyncio.to_thread(store.list_all, limit)
+        return {"ok": True, "count": len(items), "items": items}
+
+    @app.delete("/api/history")
+    async def api_clear_history(keep_running: bool = False) -> Dict[str, Any]:
+        deleted = await asyncio.to_thread(store.clear, keep_running)
+        return {"ok": True, "deleted": deleted, "keep_running": keep_running}
+
+    @app.post("/api/concierge/tasks")
+    async def api_submit_concierge_task(req: ConciergeAskRequest) -> Dict[str, Any]:
+        question = req.question.strip()
+        if not question:
+            raise HTTPException(status_code=400, detail="问题不能为空")
+        model_used = getattr(sup_runner, "model_name", DEFAULT_MODEL_NAME)
+        backend_used = getattr(sup_runner, "backend", resolve_agent_backend())
+        task_item = await asyncio.to_thread(
+            store.create_task,
+            question=question,
+            model=model_used,
+            backend=backend_used,
+        )
+        task_id = task_item["task_id"]
+        bg = asyncio.create_task(_run_background_task(task_id, question))
+        active_bg_tasks[task_id] = bg
+        return {"ok": True, "task_id": task_id, "task": task_item}
+
+    @app.get("/api/concierge/tasks/{task_id}")
+    async def api_get_concierge_task(task_id: str) -> Dict[str, Any]:
+        task_item = await asyncio.to_thread(store.get_by_task_id, task_id)
+        if task_item is None:
+            raise HTTPException(status_code=404, detail=f"未找到任务: {task_id}")
+        return {
+            "ok": True,
+            "task": task_item,
+            "audit_stats": audit_ledger.get_stats(),
         }
 
     @app.post("/api/model")
@@ -1465,6 +2413,32 @@ def create_supervisor_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"切换模型失败: {exc}")
 
+    @app.post("/api/registry/{agent_id}/model")
+    async def api_set_worker_model(agent_id: str, req: SetWorkerModelRequest) -> Dict[str, Any]:
+        target = next((a for a in reg.list_agents() if a["agent_id"] == agent_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"未找到子 Agent: {agent_id}")
+
+        target_backend = target.get("backend") or "acp"
+        normalized_model = normalize_model_name(req.model, target_backend)
+        w_url = f"{target['url'].rstrip('/')}/api/model"
+        res = await asyncio.to_thread(http_post_json, w_url, {"model": normalized_model}, 15.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=502,
+                detail=f"子 Agent ({agent_id}) 切换模型失败: {res.get('error') or '目标服务返回失败'}",
+            )
+
+        refreshed = await asyncio.to_thread(reg.refresh_all)
+        updated_agent = next((a for a in refreshed if a["agent_id"] == agent_id), target)
+        return {
+            "ok": True,
+            "agent_id": agent_id,
+            "model": res.get("model") or normalized_model,
+            "backend": res.get("backend") or updated_agent.get("backend"),
+            "agent": updated_agent,
+        }
+
     @app.get("/api/registry")
     async def api_registry() -> Dict[str, Any]:
         agents = await asyncio.to_thread(reg.refresh_all)
@@ -1491,12 +2465,40 @@ def create_supervisor_app(
 
     @app.post("/api/concierge/ask")
     async def api_concierge_ask(req: ConciergeAskRequest) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        question = req.question.strip()
         try:
-            return await sup_runner.ask(question=req.question.strip())
+            payload = await sup_runner.ask(question=question)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"总控小秘书编排失败: {exc}")
+
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        tokens_dict = payload.get("tokens") or {}
+        total_tokens = int(tokens_dict.get("turn_total") or 0)
+        model_used = payload.get("model") or getattr(sup_runner, "model_name", DEFAULT_MODEL_NAME)
+        backend_used = payload.get("backend") or getattr(sup_runner, "backend", resolve_agent_backend())
+        trace_list = payload.get("trace") or []
+
+        saved = await asyncio.to_thread(
+            store.append,
+            question=question,
+            answer=str(payload.get("answer") or ""),
+            elapsed_ms=elapsed_ms,
+            total_tokens=total_tokens,
+            tokens=tokens_dict,
+            model=model_used,
+            backend=backend_used,
+            trace=trace_list,
+        )
+        enriched = dict(payload)
+        enriched["model"] = model_used
+        enriched["backend"] = backend_used
+        enriched["elapsed_ms"] = saved["elapsed_ms"]
+        enriched["timestamp"] = saved["timestamp"]
+        enriched["history_id"] = saved["id"]
+        return enriched
 
     return app
 
