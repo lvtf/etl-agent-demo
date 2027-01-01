@@ -22,7 +22,9 @@ services:
     port: 8002
 
 memory:
+  mode: "l2"                     # off | l1 | l2
   data_dir: "memory_data"        # 本地个人记忆落盘目录（已加入 .gitignore）
   ollama_base_url: "http://127.0.0.1:11434"
   embed_model: "bge-m3"
+  max_distance: 0.55             # 余弦距离阈值（越小越相似，默认 <= 0.55 放行）
   rrf_k: 60

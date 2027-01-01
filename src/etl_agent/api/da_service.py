@@ -30,6 +30,7 @@ from etl_agent.memory import (
     MemoryStore,
     build_memory_system_prompt_addon,
     build_memory_tools,
+    format_recalled_memories_block,
     get_default_memory_store,
     resolve_memory_mode,
 )
@@ -84,7 +85,7 @@ class DAAgentRunner:
         self.model_name = normalize_model_name(model_name, self.backend)
         self.memory_mode = resolve_memory_mode(memory_mode)
         self.memory_store: Optional[MemoryStore] = (
-            None if self.memory_mode == "off" else (memory_store or get_default_memory_store())
+            None if self.memory_mode == "off" else (memory_store or get_default_memory_store(mode=self.memory_mode))
         )
         self._chat_sessions: Dict[str, _DASession] = {}
         self._chat_lock = asyncio.Lock()
@@ -213,7 +214,25 @@ class DAAgentRunner:
                 flush=True,
             )
             sess.trace_sink.clear()
-            result = await sess.agent.ask(question)
+            prompt_for_agent = question
+            if self.memory_store is not None and self.memory_store.supports_semantic_memory():
+                try:
+                    recalled = self.memory_store.recall_memories(query=question, scope="da", top_k=5)
+                    recalled_block = format_recalled_memories_block(recalled)
+                    if recalled_block:
+                        prompt_for_agent = f"{recalled_block}\n\n【用户当前问题】\n{question}"
+                        sess.trace_sink.append(
+                            {
+                                "step": len(sess.trace_sink) + 1,
+                                "tool": "pre_recall_memories",
+                                "args": {"scope": "da", "top_k": 5},
+                                "ok": True,
+                                "result_summary": f"自动预召回 {len(recalled)} 条 L2 语义记忆注入上下文",
+                            }
+                        )
+                except Exception as exc:
+                    print(f"  [DA Memory] L2 预召回异常（降级跳过）: {exc}", flush=True)
+            result = await sess.agent.ask(prompt_for_agent)
             if self.memory_store is not None:
                 try:
                     self.memory_store.append_log(
