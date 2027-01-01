@@ -25,6 +25,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from etl_agent.memory import (
+    MemoryStore,
+    build_memory_system_prompt_addon,
+    build_memory_tools,
+    get_default_memory_store,
+    resolve_memory_mode,
+)
 from etl_agent.runtime.acp_backend import (
     DEFAULT_ACP_MODEL,
     PROJECT_ROOT,
@@ -125,9 +132,15 @@ class DEAgentRunner:
         self,
         model_name: Optional[str] = None,
         backend: Optional[str] = None,
+        memory_store: Optional[MemoryStore] = None,
+        memory_mode: Optional[str] = None,
     ) -> None:
         self.backend = resolve_agent_backend(backend)
         self.model_name = normalize_model_name(model_name, self.backend)
+        self.memory_mode = resolve_memory_mode(memory_mode)
+        self.memory_store: Optional[MemoryStore] = (
+            None if self.memory_mode == "off" else (memory_store or get_default_memory_store())
+        )
         self._chat_sessions: Dict[str, _ChatSession] = {}
         self._chat_lock = asyncio.Lock()
 
@@ -151,6 +164,14 @@ class DEAgentRunner:
             configure_proxy_env()
             trace_sink: List[Dict[str, Any]] = []
             tools = _build_de_readonly_tools(trace_sink)
+            memory_addon = ""
+            if self.memory_store is not None:
+                tools = tools + build_memory_tools(
+                    self.memory_store,
+                    trace_sink,
+                    agent_name="de",
+                )
+                memory_addon = build_memory_system_prompt_addon(self.memory_store)
 
             def _log_tool_call(name: str, args: Dict[str, Any]) -> None:
                 print(f"  [DE Agent :8001] >>> [Action / Tool Call] {name}({args})", flush=True)
@@ -163,7 +184,8 @@ class DEAgentRunner:
                     "直接用简洁友好的中文自然回答，**不要**无故调用质检工具；\n"
                     "2. 当用户要求检查数据质量、排查脏订单、或查看清洗规则 `clean_orders.py` 时，"
                     "按需调用只读工具 `de_inspect_dirty_rows` 和 `de_read_clean_orders_code`，基于真实数据给出清晰诊断与建议；\n"
-                    "3. 你拥有只读权限，严禁修改任何文件或执行写操作。"
+                    "3. 除受控画像工具 `update_profile` 外，你拥有只读权限，严禁修改任何代码、配置或执行写操作。"
+                    + memory_addon
                 ),
                 cwd=PROJECT_ROOT,
                 tools=tools,
@@ -188,6 +210,16 @@ class DEAgentRunner:
             )
             sess.trace_sink.clear()
             result = await sess.agent.ask(message)
+            if self.memory_store is not None:
+                try:
+                    self.memory_store.append_log(
+                        agent="de",
+                        session_id=session_id,
+                        user_text=message,
+                        assistant_text=result.text,
+                    )
+                except Exception as exc:
+                    print(f"  [DE Memory] 归档日志写入失败（不影响正常回复）: {exc}", flush=True)
             return {
                 "ok": True,
                 "session_id": session_id,
@@ -371,7 +403,7 @@ def main() -> None:
     self_url = f"http://{host}:{port}"
     service_app = create_de_app()
     print(f"🛠️  启动【DE 数开子 Agent (FastAPI HTTP :8001) + DE 飞书机器人】: {self_url}")
-    print(f"💬 对话接口: POST {self_url}/api/chat | 🩺 状态接口: GET {self_url}/health")
+    print(f"💬 对话接口: POST {self_url}/api/chat | 🩺 状态接口: GET {self_url}/health | 🧠 记忆模式: {resolve_memory_mode()}")
     start_de_feishu_bot_in_background(de_url=self_url)
     uvicorn.run(service_app, host=host, port=port)
 

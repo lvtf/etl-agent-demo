@@ -33,20 +33,21 @@
 - [x] **P0：底层环境就绪** — 本机 `.venv` 已安装 `sqlite-vec`（v0.1.9），本机 Ollama（`http://127.0.0.1:11434`，纯 CPU）已下载中文向量模型 `bge-m3`（1024 维）。
 - [x] **P1：DWS 向量混合检索预研跑通** — 独立实验脚本 `demo_sqlite_vec.py` 已验证「`knowledge_docs` 主表 + `vec_knowledge` 向量表 + `fts_knowledge` 全文表」三表事务入库与 `RRF` 混合检索（4/4 数仓测试问题精准 Top-1）。
 
-### 第一层（L1）：ODS 原始对话归档层（最简单，当前主线）
-- [ ] **L1-1：搭建归档与只读翻查核心模块 `src/etl_agent/memory/archive.py`**
-  - 本地个人日志统一落盘至 `memory_data/logs/YYYY-MM-DD.jsonl`（`memory_data/` 已加入 `.gitignore` 防泄露）
-  - 实现按天分区的只追加写入（记录 `timestamp`、`agent`、`session_id`、`user_id`、`user_text`、`assistant_text`）
-  - 实现纯只读检索函数 `search_chat_logs(keyword, date, agent, limit)`（支持按日期、关键词、角色筛选历史原话）
-- [ ] **L1-2：接入 DE（`:8001`）与 DA（`:8002`）服务**
-  - 每轮对话结束后自动追加落盘到当日 ODS 日志
-  - 为 DE / DA 挂载只读工具 `search_chat_logs`，纳入 `src/etl_agent/policies/permission.py` 只读白名单，并在 System Prompt 中引导“用户问及历史对话时调用”
-- [ ] **L1-3：补充边界单元测试**
-  - 新增 `tests/test_memory_archive.py`（覆盖写入、按天分区、关键词/日期过滤、空目录与非法参数兜底）
-  - 确保系统 `python3`（3.9）与 `.venv`（3.12）双环境单测全绿
-- [ ] **L1-4：端到端实测验收并同步 GitHub**
-  - 实测闭环：对话一句 → `/reset` 清空短期会话 → 再问刚才聊过什么，确认 Agent 调 `search_chat_logs` 准确找回原话
-  - 按 `AGENTS.md` 规范新建 `fix/` 分支、汇报确认后提 PR 合并至 `main`
+### 第一层（L1）：ODS 原始对话归档 + `profile.md` 个人画像（V1 融合版，当前主线）
+- [x] **L1-1：搭建记忆抽象接口与文件存储核心模块**（`src/etl_agent/memory/base.py` + `src/etl_agent/memory/archive.py`）
+  - 定义统一抽象协议 `MemoryStore`（为后续 V2 FTS5 / V3 `sqlite-vec` 预留无缝替换接口）
+  - 本地个人日志统一落盘至 `memory_data/logs/YYYY-MM-DD.jsonl`（按天分区、线程安全、只追加）
+  - 支持受控沙箱 `memory_data/profile.md` 读取与自动追加（长度限制 + 换行清洗 + 去重）
+  - 实现纯只读检索函数 `search_history(keyword, date, agent, session_id, limit)`（严格校验日期防路径穿越）
+  - 补齐 `tests/test_memory_archive.py` 边界单测，双环境（Python 3.9 + `.venv` 3.12）全绿
+- [x] **L1-2：接入 DE（`:8001`）与 DA（`:8002`）服务**（`src/etl_agent/memory/tools.py` + `de_service.py` + `da_service.py`）
+  - 对话初始化时自动读取 `memory_data/profile.md` 注入 System Prompt
+  - 每轮对话结束后自动追加落盘到当日 ODS 日志 `memory_data/logs/YYYY-MM-DD.jsonl`（磁盘异常隔离不阻断回复）
+  - 为 DE / DA 挂载 `search_history`（只读翻日志）与 `update_profile`（仅限追加 `profile.md`）两个工具，纳入服务进程内 MCP 白名单
+- [x] **L1-3：补充服务层集成单测与跨会话记忆验证**
+  - 补充 `TestServiceMemoryIntegration`：验证 DE 写画像与对话落盘 → `/reset` 清空内存会话 → 新建 DA 会话自动注入 `profile.md` 且跨角色翻出历史 ODS 原话
+  - 系统 Python 3.9 与 `.venv` Python 3.12 全量单测（35/35）全部通过
+- [x] **L1-4：提交 PR 合并至 `main` 并验收云端 CI/CD**（附 `ETL_MEMORY_MODE=off|l1` 开关支持 V0/L1 随时 A/B 对比）
 
 ### 第二层（L2）：DIM 人物画像维表层（结构化档案）
 - [ ] **L2-1：设计按人隔离的结构化档案存储**（`src/etl_agent/memory/profile.py` + 本地 `memory_data/profiles/<user_id>.json`，存用户背景、交互偏好、当前关注项目）

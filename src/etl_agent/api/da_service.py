@@ -26,6 +26,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from etl_agent.memory import (
+    MemoryStore,
+    build_memory_system_prompt_addon,
+    build_memory_tools,
+    get_default_memory_store,
+    resolve_memory_mode,
+)
 from etl_agent.runtime.acp_backend import (
     DEFAULT_ACP_MODEL,
     METRICS_CATALOG_PATH,
@@ -70,9 +77,15 @@ class DAAgentRunner:
         self,
         model_name: Optional[str] = None,
         backend: Optional[str] = None,
+        memory_store: Optional[MemoryStore] = None,
+        memory_mode: Optional[str] = None,
     ) -> None:
         self.backend = resolve_agent_backend(backend)
         self.model_name = normalize_model_name(model_name, self.backend)
+        self.memory_mode = resolve_memory_mode(memory_mode)
+        self.memory_store: Optional[MemoryStore] = (
+            None if self.memory_mode == "off" else (memory_store or get_default_memory_store())
+        )
         self._chat_sessions: Dict[str, _DASession] = {}
         self._chat_lock = asyncio.Lock()
 
@@ -154,6 +167,16 @@ class DAAgentRunner:
             def _log_tool_call(name: str, args: Dict[str, Any]) -> None:
                 print(f"  [DA Agent :8002] >>> [Action / Tool Call] {name}({args})", flush=True)
 
+            memory_tools: List[Any] = []
+            memory_addon = ""
+            if self.memory_store is not None:
+                memory_tools = build_memory_tools(
+                    self.memory_store,
+                    trace_sink,
+                    agent_name="da",
+                )
+                memory_addon = build_memory_system_prompt_addon(self.memory_store)
+
             agent = create_unified_agent(
                 system_instructions=(
                     "你是数分团队（DA）的智能助手，运行在 Antigravity ACP 高阶模型之上，兼顾日常对话与数仓 Text-to-SQL 取数。\n"
@@ -165,10 +188,11 @@ class DAAgentRunner:
                     "   - 必要时调用 `get_warehouse_schema` 查看表结构；\n"
                     "   - 调用 `query_warehouse_sql` 执行只读 SQL 查询，严禁编造数字；\n"
                     "   - 查数回答包含：结论数据、口径说明、执行的 SQL 代码块；\n"
-                    "3. 若用户要求删除/修改数据，严禁写操作并说明只读权限边界。"
+                    "3. 除受控画像工具 `update_profile` 外，若用户要求删除/修改数据，严禁写操作并说明只读权限边界。"
+                    + memory_addon
                 ),
                 cwd=PROJECT_ROOT,
-                tools=[read_metrics_catalog, get_warehouse_schema, query_warehouse_sql],
+                tools=[read_metrics_catalog, get_warehouse_schema, query_warehouse_sql] + memory_tools,
                 model_name=self.model_name,
                 backend=self.backend,
                 mcp_server_name="etl_da_tools",
@@ -190,6 +214,16 @@ class DAAgentRunner:
             )
             sess.trace_sink.clear()
             result = await sess.agent.ask(question)
+            if self.memory_store is not None:
+                try:
+                    self.memory_store.append_log(
+                        agent="da",
+                        session_id=session_id,
+                        user_text=question,
+                        assistant_text=result.text,
+                    )
+                except Exception as exc:
+                    print(f"  [DA Memory] 归档日志写入失败（不影响正常回复）: {exc}", flush=True)
             return {
                 "ok": True,
                 "session_id": session_id,
@@ -376,7 +410,7 @@ def main() -> None:
     self_url = f"http://{host}:{port}"
     service_app = create_da_app()
     print(f"📊 启动【DA 数分子 Agent (FastAPI HTTP :8002) + DA 飞书机器人】: {self_url}/")
-    print(f"💬 对话/取数接口: POST {self_url}/api/ask | 🩺 状态接口: GET {self_url}/health")
+    print(f"💬 对话/取数接口: POST {self_url}/api/ask | 🩺 状态接口: GET {self_url}/health | 🧠 记忆模式: {resolve_memory_mode()}")
     start_da_feishu_bot_in_background(da_url=self_url)
     uvicorn.run(service_app, host=host, port=port)
 
