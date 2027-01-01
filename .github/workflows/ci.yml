@@ -22,7 +22,7 @@ jobs:
           python-version: "3.11"
 
       - name: Check Python syntax
-        run: python3 -m py_compile src/etl_agent/__init__.py src/etl_agent/context.py src/etl_agent/tracing.py src/etl_agent/registry.py src/etl_agent/memory/__init__.py src/etl_agent/memory/base.py src/etl_agent/memory/archive.py src/etl_agent/memory/tools.py src/etl_agent/runtime/acp_backend.py src/etl_agent/policies/permission.py src/etl_agent/tools/clean_orders.py src/etl_agent/tools/warehouse_db.py src/etl_agent/api/feishu_adapter.py src/etl_agent/api/feishu_de_bot.py src/etl_agent/api/feishu_da_bot.py src/etl_agent/api/de_service.py src/etl_agent/api/da_service.py src/etl_agent/api/supervisor_service.py
+        run: python3 -m py_compile src/etl_agent/__init__.py src/etl_agent/context.py src/etl_agent/tracing.py src/etl_agent/registry.py src/etl_agent/memory/__init__.py src/etl_agent/memory/base.py src/etl_agent/memory/archive.py src/etl_agent/memory/ollama_client.py src/etl_agent/memory/vector_store.py src/etl_agent/memory/tools.py src/etl_agent/runtime/acp_backend.py src/etl_agent/policies/permission.py src/etl_agent/tools/clean_orders.py src/etl_agent/tools/warehouse_db.py src/etl_agent/api/feishu_adapter.py src/etl_agent/api/feishu_de_bot.py src/etl_agent/api/feishu_da_bot.py src/etl_agent/api/de_service.py src/etl_agent/api/da_service.py src/etl_agent/api/supervisor_service.py
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v

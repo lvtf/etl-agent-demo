@@ -1,6 +1,6 @@
 # 项目进度与下一步计划（Project Progress）
 
-> 最后更新：2027-01-01 | 基线分支：`main`（最新合并：PR #15）
+> 最后更新：2027-01-01 | 基线分支：`main`（最新合并：PR #17）
 > 适用对象：跨会话、手机端或远程 GitHub 接力开发的 Agent 与维护者。
 
 ---
@@ -19,9 +19,15 @@
 3. **总控小秘书 Mission Control 新 UI 与持久化增强（PR #12、PR #13）**
    - 升级 `:8000` Web 控制台为无外部 CDN 依赖的双栏 AI Mission Control 界面（深浅色主题、内建 Markdown/SQL/Trace 渲染、在线子 Agent 卡片与审计账单）。
    - 补齐 SQLite 对话历史持久化、全量模型目录按节点独立热切，以及异步任务刷新续接能力。
-4. **企业级 `src-layout` 架构重构（待合并 PR）**
+4. **企业级 `src-layout` 架构重构（PR #16）**
    - 对标企业级 Agent 目录规范，拆分为「研发配置生态层 `.agents/`（rules/skills）」+「业务运行时具名包 `src/etl_agent/`（`context.py`、`tracing.py`、`runtime/`、`policies/`、`tools/`、`prompts/`、`memory/`、`api/`）」+「工程支撑层 `configs/`、`scripts/`、`docs/`、`tests/`」。
    - 新增 `pyproject.toml` 与 `CLAUDE.md -> AGENTS.md` 软链，注册短命令 `.venv/bin/etl-de`、`.venv/bin/etl-da`、`.venv/bin/etl-supervisor`，并将本地记忆数据目录 `memory_data/` 写入 `.gitignore`。
+5. **第一层长期记忆 L1（ODS 按天日志归档 + `profile.md` 画像 + 开关，PR #17）**
+   - **一句话本质**：落盘两份本地私有文件（`memory_data/logs/YYYY-MM-DD.jsonl` 按日流水 + `memory_data/profile.md` 个人画像）；对话前代码自动把 `profile.md` 塞进 System Prompt，对话后代码自动把问答追加进当日 `logs`；中间在 DE/DA 原有进程内 MCP Server 上多挂 2 个工具——按需翻 `logs`（`search_history`）与按需追加 `profile.md`（`update_profile`）。
+   - **核心入口**：`src/etl_agent/memory/{base.py, archive.py, tools.py}`、`src/etl_agent/api/{de_service.py, da_service.py}`，支持 `ETL_MEMORY_MODE=off|l1` 一键切回 V0 做 A/B 对比。
+6. **第二层长期记忆 L2（语义向量 + FTS5 混合检索底座，PR #18）**
+   - **一句话本质**：在完全兼容 L1 的基础上，于 `memory_data/memory.db` 落地 4 张表（`memory_facts` + `vec_memory_facts` + `fts_memory_facts` + `memory_meta`），用本机 Ollama `bge-m3` 实现 **`sqlite-vec` + `FTS5` + `RRF` 混合检索**与距离阈值过滤；对话前自动预召回高相关记忆注入上下文，并在原有 MCP Server 上追加 `search_memories`（混合主动查）与 `save_memory`（余弦去重存卡片），缺依赖或 Ollama 离线时自动降级纯 FTS5。
+   - **核心入口**：`src/etl_agent/memory/{ollama_client.py, vector_store.py, tools.py}`，开关平滑扩展为 `ETL_MEMORY_MODE=off|l1|l2`。
 
 ---
 
@@ -49,16 +55,17 @@
   - 系统 Python 3.9 与 `.venv` Python 3.12 全量单测（35/35）全部通过
 - [x] **L1-4：提交 PR 合并至 `main` 并验收云端 CI/CD**（附 `ETL_MEMORY_MODE=off|l1` 开关支持 V0/L1 随时 A/B 对比）
 
-### 第二层（L2）：DIM 人物画像维表层（结构化档案）
-- [ ] **L2-1：设计按人隔离的结构化档案存储**（`src/etl_agent/memory/profile.py` + 本地 `memory_data/profiles/<user_id>.json`，存用户背景、交互偏好、当前关注项目）
-- [ ] **L2-2：对话前自动注入画像上下文**（结合 `RunContext` 旁路身份读取对应用户画像摘要）
-- [ ] **L2-3：提供人工确认的画像更新入口 + 单元测试 + PR 发布**（禁止模型静默乱改画像）
+### 第二层（L2 精简版）：语义向量 + FTS5 混合检索底座（当前已完成本地实现）
+- [x] **L2-1：新增本机 Ollama 直连客户端与 FTS5 分词器**（`src/etl_agent/memory/ollama_client.py`，绕过系统代理直连 `127.0.0.1:11434/api/embed`）
+- [x] **L2-2：实现 `HybridMemoryStore`**（`src/etl_agent/memory/vector_store.py`，继承 L1，`memory_data/memory.db` 4 表建模 + 精确/余弦去重 + `sqlite-vec` / `FTS5` / `RRF` 混合检索 + 业务域过滤 + 缺依赖优雅降级纯 FTS5）
+- [x] **L2-3：接入 DE/DA 对话前自动预召回与主动工具**（`tools.py`、`de_service.py`、`da_service.py`，挂载 `search_memories` / `save_memory`，扩展开关 `ETL_MEMORY_MODE=off|l1|l2`）
+- [x] **L2-4：补齐 L2 边界与集成单测 + 本机 `bge-m3` 真模型联调**（`tests/test_memory_l2_hybrid.py`，双环境全绿）
+- [x] **L2-5：提交 PR 合并至 `main` 并验收云端 CI/CD**（附 `memory_schema_comments` 中文表/字段注释字典与 DDL 行内注释）
 
-### 第三层（L3）：DWS 向量语义记忆层（`sqlite-vec` + `FTS5` + `RRF`）
-- [ ] **L3-1：抽离生产级模块 `src/etl_agent/memory/knowledge_store.py`**（复用 `scripts/demo_sqlite_vec.py` 架构，支持 SQLite 文件持久化、距离阈值过滤、无 Ollama / 无 `sqlite-vec` 环境自动降级纯 FTS5）
-- [ ] **L3-2：建立「ODS 日志 → 经验卡片」人工确认入库链路**（从历史对话或排错记录提炼结构化条目，经人工确认后写入 L3，防止脏记忆污染）
-- [ ] **L3-3：挂载只读语义检索工具 `search_data_knowledge` 至 DE / DA**（纳入白名单，补齐双环境单测并走 PR 发布）
-- [ ] **L3-4（可选增强）：定期记忆整理与去重**（类似数仓 T+1 Merge/Dedup，合并重复或过期记忆卡片）
+### 第三层（L3）：自动化记忆提炼、多人隔离与定期治理
+- [ ] **L3-1：后台异步小模型自动提炼**（本机 Ollama `qwen2.5:3b` 守护队列，每轮对话后非阻塞抽取原子事实落盘 L2，不卡主对话）
+- [ ] **L3-2：多人 `RunContext.user_id` 隔离（DIM 维表）**（飞书提取真实 `open_id` 旁路注入，按人隔离画像与私有记忆，群聊不串味）
+- [ ] **L3-3：定期记忆整理与去重（Memory Sleep）**（类似数仓 T+1 Merge/Dedup，合并相似或过期记忆卡片）
 
 ### 其他后续可选优化
 - [ ] 统一 `de_agent_service.py` / `da_agent_service.py` 调试页视觉风格，与 `:8000` 控制台保持一致

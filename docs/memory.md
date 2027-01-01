@@ -18,6 +18,14 @@
    - 研发态配置（`.agents/rules/`、`.agents/skills/`）与业务运行时代码（`src/etl_agent/`）物理隔离，不污染线上打包产物；
    - 记忆模块代码放 `src/etl_agent/memory/`，运行时产生的个人聊天日志/画像/向量库统一落盘至根级 `memory_data/`（已加入 `.gitignore`），防止隐私入库；
    - 守住 `context.py`（不可变旁路身份 `RunContext`）与 `tracing.py`（全链路追踪与审计账单）两条底线。
+5. **L1 长期记忆架构取舍（`MemoryStore` 抽象 + 复用进程内 MCP + 灰度开关）**
+   - 定义统一抽象协议 `MemoryStore` 解耦业务与存储，确保后续升级 V2（`FTS5`）与 V3（`sqlite-vec`）时 DE/DA 业务代码零改动；
+   - `profile.md` 体量极小，会话初始化时直接注入 System Prompt（0 工具调用开销）；`search_history`（只读翻 ODS）与 `update_profile`（仅限追加 `profile.md` 沙箱）直接挂载到原有进程内 HTTP MCP Server，无需额外起服务；
+   - 预留 `ETL_MEMORY_MODE=off|l1|l2` 环境变量开关，支持随时切回 V0 / L1 做 A/B 对照验证。
+6. **L2 混合检索底座取舍（先检索底座、后异步提炼 + 阈值调优 + 优雅降级）**
+   - 将“语义 + FTS5 混合检索底座（L2）”与“后台小模型异步提炼 + 多人隔离（L3）”解耦，降低单次迭代复杂度；
+   - `bge-m3` 中文跨词强相关命中的余弦距离实测集中在 `0.36 ~ 0.48`，默认阈值设为 `ETL_MEMORY_MAX_DISTANCE=0.55`（避免死卡 `0.30` 误杀正常跨词召回）；
+   - `HybridMemoryStore` 继承 `FileMemoryStore`，在无 `sqlite-vec` 或 Ollama 离线环境下自动降级纯 `FTS5`，确保 CI 与离线环境零报错；预召回仅附加在本轮发给模型的 Prompt 中，不污染落盘 ODS 日志的原始提问。
 
 ---
 
