@@ -32,7 +32,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from acp_agent_backend import (
+from etl_agent.registry import (
+    AgentRegistry,
+    CallAuditLedger,
+    dispatch_da_task,
+    dispatch_de_task,
+)
+from etl_agent.runtime.acp_backend import (
     ACP_MODEL_ALIASES,
     DEFAULT_ACP_MODEL,
     PROJECT_ROOT,
@@ -43,12 +49,6 @@ from acp_agent_backend import (
     http_post_json,
     normalize_model_name,
     resolve_agent_backend,
-)
-from agent_registry_core import (
-    AgentRegistry,
-    CallAuditLedger,
-    dispatch_da_task,
-    dispatch_de_task,
 )
 
 DEFAULT_MODEL_NAME = DEFAULT_ACP_MODEL
@@ -2506,15 +2506,19 @@ def create_supervisor_app(
 app = create_supervisor_app()
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
-    from acp_agent_backend import load_local_dotenv
+    from etl_agent.runtime.acp_backend import load_local_dotenv
 
     load_local_dotenv()
     host = os.environ.get("SUPERVISOR_HOST", "127.0.0.1")
     port = int(os.environ.get("SUPERVISOR_PORT", "8000"))
     self_url = f"http://{host}:{port}"
-    app = create_supervisor_app()
+    service_app = create_supervisor_app()
     print(f"🧭 启动【个人总控小秘书 & 子 Agent 调度控制台】: {self_url}/")
     print(f"📋 注册中心: GET {self_url}/api/registry | 🧾 审计账单: GET {self_url}/api/audit")
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(service_app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()

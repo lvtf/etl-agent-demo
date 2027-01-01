@@ -12,7 +12,7 @@ echo ""
 echo "=========================================="
 echo "[CI Step 2/3] 端到端样例数据校验..."
 echo "=========================================="
-python3 clean_orders.py
+PYTHONPATH=src python3 -m etl_agent.tools.clean_orders
 
 echo ""
 echo "=========================================="

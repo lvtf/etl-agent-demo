@@ -14,6 +14,10 @@
    - `acp_agent_backend.py` 默认 `AGENT_BACKEND=auto`，优先调用本机 `agy acp` 复用登录态解锁高阶模型；在无 `agy` 的 CI 或容器环境自动降级为 `sdk` 模式。
 3. **受控只读边界优先于自由度**
    - DE / DA 面向数仓取数与 ETL 诊断场景，设计原则是**强源头直查 + 最小权限只读工具**，不跳过权限审批，不放开本机 Shell 或文件写权限。
+4. **企业级双层目录与 `src-layout` 隔离**
+   - 研发态配置（`.agents/rules/`、`.agents/skills/`）与业务运行时代码（`src/etl_agent/`）物理隔离，不污染线上打包产物；
+   - 记忆模块代码放 `src/etl_agent/memory/`，运行时产生的个人聊天日志/画像/向量库统一落盘至根级 `memory_data/`（已加入 `.gitignore`），防止隐私入库；
+   - 守住 `context.py`（不可变旁路身份 `RunContext`）与 `tracing.py`（全链路追踪与审计账单）两条底线。
 
 ---
 

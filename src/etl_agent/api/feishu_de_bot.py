@@ -11,7 +11,7 @@ import json
 import os
 import threading
 
-from acp_agent_backend import (
+from etl_agent.runtime.acp_backend import (
     configure_feishu_and_gemini_proxy,
     format_available_models_text,
     http_get_json,
@@ -20,9 +20,9 @@ from acp_agent_backend import (
     normalize_model_name,
     resolve_agent_backend,
 )
-from de_agent_service import compute_deterministic_etl_metrics
-from feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_de_command
-from feishu_da_bot_ws import (
+from etl_agent.api.de_service import compute_deterministic_etl_metrics
+from etl_agent.api.feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_de_command
+from etl_agent.api.feishu_da_bot import (
     _BackgroundAsyncRunner,
     _MessageDeduplicator,
     _reply_card,

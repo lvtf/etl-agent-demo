@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from acp_agent_backend import http_get_json, http_post_json
+from etl_agent.runtime.acp_backend import http_get_json, http_post_json
 
 DEFAULT_DE_URL = "http://127.0.0.1:8001"
 DEFAULT_DA_URL = "http://127.0.0.1:8002"

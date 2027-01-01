@@ -1,7 +1,11 @@
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
+dist/
+build/
 reports/
+memory_data/
 data/warehouse.db
 data/supervisor_history.db
 data/supervisor_history.db-*

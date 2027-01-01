@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple, get_args, get_origin
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 METRICS_CATALOG_PATH = PROJECT_ROOT / "docs" / "metrics_catalog.md"
 DEFAULT_ACP_MODEL = "gemini-4-neon-medium"
 DEFAULT_SDK_MODEL = "gemini-3.5-flash-lite"
@@ -153,7 +153,7 @@ def configure_feishu_and_gemini_proxy() -> Optional[str]:
 
 def load_local_dotenv(env_path: Optional[Path] = None, override: bool = False) -> Dict[str, str]:
     """纯标准库读取项目根目录 `.env` 文件并注入进程环境变量（默认不覆盖终端已 export 的值）。"""
-    target = Path(env_path) if env_path is not None else (Path(__file__).resolve().parent / ".env")
+    target = Path(env_path) if env_path is not None else (PROJECT_ROOT / ".env")
     loaded: Dict[str, str] = {}
     if not target.is_file():
         return loaded
