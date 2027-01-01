@@ -13,7 +13,7 @@ import os
 import threading
 from typing import Deque, Set
 
-from acp_agent_backend import (
+from etl_agent.runtime.acp_backend import (
     configure_feishu_and_gemini_proxy,
     format_available_models_text,
     http_get_json,
@@ -22,7 +22,7 @@ from acp_agent_backend import (
     normalize_model_name,
     resolve_agent_backend,
 )
-from feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_da_command
+from etl_agent.api.feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_da_command
 
 DEFAULT_DA_URL = "http://127.0.0.1:8002"
 

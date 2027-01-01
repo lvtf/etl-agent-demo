@@ -3,29 +3,36 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
 
-from acp_agent_backend import (
-    DEFAULT_ACP_MODEL,
-    DEFAULT_SDK_MODEL,
-    InProcessMCPServer,
-    build_mcp_tool_schema,
-    decide_acp_permission,
-    format_available_models_text,
-    load_local_dotenv,
-    normalize_model_name,
-    resolve_agent_backend,
-)
-from feishu_adapter import (
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from etl_agent.api.feishu_adapter import (
     build_feishu_card_reply,
     clean_feishu_text,
     route_da_command,
     route_de_command,
 )
+from etl_agent.context import RunContext
+from etl_agent.policies.permission import decide_acp_permission
+from etl_agent.runtime.acp_backend import (
+    DEFAULT_ACP_MODEL,
+    DEFAULT_SDK_MODEL,
+    InProcessMCPServer,
+    build_mcp_tool_schema,
+    format_available_models_text,
+    load_local_dotenv,
+    normalize_model_name,
+    resolve_agent_backend,
+)
+from etl_agent.tracing import append_trace
 
 try:
     from fastapi.testclient import TestClient
@@ -54,9 +61,9 @@ class TestACPBackendLogic(unittest.TestCase):
         with mock.patch.dict(os.environ, {"AGENT_BACKEND": "acp"}, clear=False):
             self.assertEqual(resolve_agent_backend(), "acp")
         with mock.patch.dict(os.environ, {"AGENT_BACKEND": "auto"}, clear=False):
-            with mock.patch("acp_agent_backend.find_agy_binary", return_value="/usr/local/bin/agy"):
+            with mock.patch("etl_agent.runtime.acp_backend.find_agy_binary", return_value="/usr/local/bin/agy"):
                 self.assertEqual(resolve_agent_backend(), "acp")
-            with mock.patch("acp_agent_backend.find_agy_binary", return_value=None):
+            with mock.patch("etl_agent.runtime.acp_backend.find_agy_binary", return_value=None):
                 self.assertEqual(resolve_agent_backend(), "sdk")
 
     def test_mcp_tool_schema_and_in_process_server(self) -> None:
@@ -226,12 +233,26 @@ class TestACPBackendLogic(unittest.TestCase):
                 self.assertEqual(os.environ["ACP_MODEL"], "gemini-4-neon-high")
                 self.assertNotIn("ACP_MODEL", loaded)
 
+    def test_run_context_immutability_and_tracing_helper(self) -> None:
+        ctx = RunContext(session_id="s1", user_id="u1", channel="feishu")
+        ctx2 = ctx.with_session("s2")
+        self.assertEqual(ctx.session_id, "s1")
+        self.assertEqual(ctx2.session_id, "s2")
+        self.assertEqual(ctx2.user_id, "u1")
+        with self.assertRaises(Exception):
+            ctx.user_id = "attacker"  # type: ignore[misc]
+
+        sink = []
+        append_trace(sink, "read_metrics_catalog", {}, "ok")
+        self.assertEqual(len(sink), 1)
+        self.assertEqual(sink[0]["tool"], "read_metrics_catalog")
+
 
 @unittest.skipUnless(HAS_FASTAPI, "系统 Python 未安装 fastapi/httpx，跳过服务接口测试")
 class TestServiceEndpoints(unittest.TestCase):
     def test_de_and_da_independent_http_endpoints(self) -> None:
-        from da_agent_service import create_da_app
-        from de_agent_service import create_de_app
+        from etl_agent.api.da_service import create_da_app
+        from etl_agent.api.de_service import create_de_app
 
         class FakeRunner:
             def __init__(self) -> None:

@@ -22,13 +22,13 @@ jobs:
           python-version: "3.11"
 
       - name: Check Python syntax
-        run: python3 -m py_compile clean_orders.py warehouse_db.py acp_agent_backend.py feishu_adapter.py agent_registry_core.py de_agent_service.py feishu_de_bot_ws.py da_agent_service.py feishu_da_bot_ws.py supervisor_agent_service.py
+        run: python3 -m py_compile src/etl_agent/__init__.py src/etl_agent/context.py src/etl_agent/tracing.py src/etl_agent/registry.py src/etl_agent/runtime/acp_backend.py src/etl_agent/policies/permission.py src/etl_agent/tools/clean_orders.py src/etl_agent/tools/warehouse_db.py src/etl_agent/api/feishu_adapter.py src/etl_agent/api/feishu_de_bot.py src/etl_agent/api/feishu_da_bot.py src/etl_agent/api/de_service.py src/etl_agent/api/da_service.py src/etl_agent/api/supervisor_service.py
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Run sample CSV end-to-end check
-        run: python3 clean_orders.py
+        run: PYTHONPATH=src python3 -m etl_agent.tools.clean_orders
 
   cd:
     name: CD - Build & Publish Release Artifact
@@ -48,8 +48,8 @@ jobs:
       - name: Build release package & GMV snapshot
         run: |
           mkdir -p dist
-          python3 -c "import json; from clean_orders import clean_orders, load_csv, summarize_daily_gmv; rows = clean_orders(load_csv('data/sample_orders.csv')); open('dist/gmv_snapshot.json', 'w', encoding='utf-8').write(json.dumps({'valid_orders': len(rows), 'daily_gmv': summarize_daily_gmv(rows)}, ensure_ascii=False, indent=2))"
-          tar -czf dist/etl-orders-release.tar.gz clean_orders.py warehouse_db.py acp_agent_backend.py feishu_adapter.py agent_registry_core.py de_agent_service.py feishu_de_bot_ws.py da_agent_service.py feishu_da_bot_ws.py supervisor_agent_service.py docs/metrics_catalog.md data/sample_orders.csv dist/gmv_snapshot.json
+          PYTHONPATH=src python3 -c "import json; from etl_agent.tools.clean_orders import clean_orders, load_csv, summarize_daily_gmv; rows = clean_orders(load_csv('data/sample_orders.csv')); open('dist/gmv_snapshot.json', 'w', encoding='utf-8').write(json.dumps({'valid_orders': len(rows), 'daily_gmv': summarize_daily_gmv(rows)}, ensure_ascii=False, indent=2))"
+          tar -czf dist/etl-orders-release.tar.gz pyproject.toml src/etl_agent configs/runtime.example.yaml docs/metrics_catalog.md data/sample_orders.csv dist/gmv_snapshot.json
           ls -lh dist/
 
       - name: Upload release artifact

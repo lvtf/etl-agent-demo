@@ -1,7 +1,12 @@
 from pathlib import Path
+import sys
 import unittest
 
-from clean_orders import clean_orders, load_csv, summarize_daily_gmv
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from etl_agent.tools.clean_orders import clean_orders, load_csv, summarize_daily_gmv
 
 
 class TestCleanOrders(unittest.TestCase):

@@ -62,7 +62,7 @@ def load_csv(csv_path: Union[str, Path]) -> List[Dict[str, str]]:
 
 
 if __name__ == "__main__":
-    sample_path = Path(__file__).parent / "data" / "sample_orders.csv"
+    sample_path = Path(__file__).resolve().parents[3] / "data" / "sample_orders.csv"
     raw_records = load_csv(sample_path)
     result = clean_orders(raw_records)
     print("Cleaned orders:", result)

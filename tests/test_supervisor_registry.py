@@ -1,21 +1,26 @@
 """个人总控小秘书控制面（AgentRegistry / CallAuditLedger / 普通 HTTP 调度）单元测试。"""
 
+from pathlib import Path
+import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
-from acp_agent_backend import ACP_MODEL_ALIASES
-from agent_registry_core import (
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from etl_agent.registry import (
     AgentRegistry,
     CallAuditLedger,
     dispatch_da_task,
     dispatch_de_task,
 )
+from etl_agent.runtime.acp_backend import ACP_MODEL_ALIASES
 
 try:
     from fastapi.testclient import TestClient
-    from supervisor_agent_service import (
+    from etl_agent.api.supervisor_service import (
         SupervisorHistoryStore,
         build_acp_model_catalog,
         create_supervisor_app,
@@ -204,7 +209,7 @@ class TestSupervisorFastAPI(unittest.TestCase):
                 self.assertEqual(client.get("/api/audit").json()["stats"]["supervisor_tokens"], 321)
 
                 with mock.patch(
-                    "supervisor_agent_service.http_post_json",
+                    "etl_agent.api.supervisor_service.http_post_json",
                     return_value={"ok": True, "model": "claude-opus-5-5-medium"},
                 ):
                     m_resp = client.post("/api/model", json={"model": "opus", "sync_workers": True})
@@ -323,7 +328,7 @@ class TestSupervisorFastAPI(unittest.TestCase):
                         return {"ok": True, "backend": "acp", "model": payload["model"]}
                     return {"ok": False, "error": "Connection refused"}
 
-                with mock.patch("supervisor_agent_service.http_post_json", side_effect=fake_post):
+                with mock.patch("etl_agent.api.supervisor_service.http_post_json", side_effect=fake_post):
                     # 仅切换 de-agent，不影响 da-agent
                     ok_resp = client.post("/api/registry/de-agent/model", json={"model": "opus-high"})
                     self.assertEqual(ok_resp.status_code, 200)

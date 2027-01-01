@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from acp_agent_backend import (
+from etl_agent.runtime.acp_backend import (
     DEFAULT_ACP_MODEL,
     PROJECT_ROOT,
     configure_proxy_env,
@@ -34,11 +34,11 @@ from acp_agent_backend import (
     normalize_model_name,
     resolve_agent_backend,
 )
-from clean_orders import clean_orders, load_csv
+from etl_agent.tools.clean_orders import clean_orders, load_csv
 
 DEFAULT_MODEL_NAME = DEFAULT_ACP_MODEL
 SAMPLE_CSV_PATH = PROJECT_ROOT / "data" / "sample_orders.csv"
-CLEAN_ORDERS_PATH = PROJECT_ROOT / "clean_orders.py"
+CLEAN_ORDERS_PATH = PROJECT_ROOT / "src" / "etl_agent" / "tools" / "clean_orders.py"
 DIRTY_RATE_THRESHOLD = 0.30
 
 
@@ -360,17 +360,21 @@ def create_de_app(runner: Optional[Any] = None) -> FastAPI:
 app = create_de_app()
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
-    from acp_agent_backend import load_local_dotenv
-    from feishu_de_bot_ws import start_de_feishu_bot_in_background
+    from etl_agent.api.feishu_de_bot import start_de_feishu_bot_in_background
+    from etl_agent.runtime.acp_backend import load_local_dotenv
 
     load_local_dotenv()
     host = os.environ.get("DE_HOST", "127.0.0.1")
     port = int(os.environ.get("DE_PORT", "8001"))
     self_url = f"http://{host}:{port}"
-    app = create_de_app()
+    service_app = create_de_app()
     print(f"🛠️  启动【DE 数开子 Agent (FastAPI HTTP :8001) + DE 飞书机器人】: {self_url}")
     print(f"💬 对话接口: POST {self_url}/api/chat | 🩺 状态接口: GET {self_url}/health")
     start_de_feishu_bot_in_background(de_url=self_url)
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(service_app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()

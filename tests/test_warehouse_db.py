@@ -1,8 +1,13 @@
+from pathlib import Path
+import sys
 import tempfile
 import unittest
-from pathlib import Path
 
-from warehouse_db import (
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from etl_agent.tools.warehouse_db import (
     init_warehouse_db,
     list_tables_and_schema,
     run_readonly_sql,

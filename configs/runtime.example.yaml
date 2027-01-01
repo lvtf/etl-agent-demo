@@ -1,0 +1,28 @@
+# 非敏感运行时配置模板（严禁写入任何 AppSecret / API Key / Token）
+runtime:
+  default_backend: auto          # auto | acp | sdk
+  default_acp_model: gemini-4-neon-medium
+  default_sdk_model: gemini-3.5-flash-lite
+  no_proxy_hosts:
+    - "127.0.0.1"
+    - "localhost"
+    - "open.feishu.cn"
+    - ".feishu.cn"
+    - ".larksuite.com"
+
+services:
+  supervisor:
+    host: "127.0.0.1"
+    port: 8000
+  de:
+    host: "127.0.0.1"
+    port: 8001
+  da:
+    host: "127.0.0.1"
+    port: 8002
+
+memory:
+  data_dir: "memory_data"        # 本地个人记忆落盘目录（已加入 .gitignore）
+  ollama_base_url: "http://127.0.0.1:11434"
+  embed_model: "bge-m3"
+  rrf_k: 60
