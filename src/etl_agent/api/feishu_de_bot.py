@@ -21,7 +21,12 @@ from etl_agent.runtime.acp_backend import (
     resolve_agent_backend,
 )
 from etl_agent.api.de_service import compute_deterministic_etl_metrics
-from etl_agent.api.feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_de_command
+from etl_agent.api.feishu_adapter import (
+    build_feishu_card_reply,
+    clean_feishu_text,
+    extract_feishu_message_text,
+    route_de_command,
+)
 from etl_agent.api.feishu_da_bot import (
     _BackgroundAsyncRunner,
     _MessageDeduplicator,
@@ -182,24 +187,17 @@ def _run_de_bot_forever(
         message_id = msg.message_id or ""
         if not dedup.mark_if_new(message_id):
             return
-        if msg.message_type != "text":
+        cleaned = extract_feishu_message_text(msg.message_type or "", msg.content or "")
+        if cleaned is None:
             bg_runner.submit(
                 asyncio.to_thread(
                     _reply_text,
                     api_client,
                     message_id,
-                    "请发文字消息，例如：你好 / 看明细 / 健康 / /models",
+                    "请发文字或富文本消息，例如：你好 / 看明细 / 健康 / /models",
                 )
             )
             return
-
-        raw_text = ""
-        try:
-            raw_text = str(json.loads(msg.content or "{}").get("text", ""))
-        except json.JSONDecodeError:
-            raw_text = str(msg.content or "")
-
-        cleaned = clean_feishu_text(raw_text)
         if not cleaned:
             return
         session_id = f"feishu-de-{msg.chat_id or 'default'}"

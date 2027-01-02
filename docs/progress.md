@@ -1,6 +1,6 @@
 # 项目进度与下一步计划（Project Progress）
 
-> 最后更新：2027-01-01 | 基线分支：`main`（最新合并：PR #17）
+> 最后更新：2027-01-02 | 基线分支：`main`（最新合并：PR #19）
 > 适用对象：跨会话、手机端或远程 GitHub 接力开发的 Agent 与维护者。
 
 ---
@@ -26,8 +26,11 @@
    - **一句话本质**：落盘两份本地私有文件（`memory_data/logs/YYYY-MM-DD.jsonl` 按日流水 + `memory_data/profile.md` 个人画像）；对话前代码自动把 `profile.md` 塞进 System Prompt，对话后代码自动把问答追加进当日 `logs`；中间在 DE/DA 原有进程内 MCP Server 上多挂 2 个工具——按需翻 `logs`（`search_history`）与按需追加 `profile.md`（`update_profile`）。
    - **核心入口**：`src/etl_agent/memory/{base.py, archive.py, tools.py}`、`src/etl_agent/api/{de_service.py, da_service.py}`，支持 `ETL_MEMORY_MODE=off|l1` 一键切回 V0 做 A/B 对比。
 6. **第二层长期记忆 L2（语义向量 + FTS5 混合检索底座，PR #18）**
-   - **一句话本质**：在完全兼容 L1 的基础上，于 `memory_data/memory.db` 落地 4 张表（`memory_facts` + `vec_memory_facts` + `fts_memory_facts` + `memory_meta`），用本机 Ollama `bge-m3` 实现 **`sqlite-vec` + `FTS5` + `RRF` 混合检索**与距离阈值过滤；对话前自动预召回高相关记忆注入上下文，并在原有 MCP Server 上追加 `search_memories`（混合主动查）与 `save_memory`（余弦去重存卡片），缺依赖或 Ollama 离线时自动降级纯 FTS5。
+   - **一句话本质**：在完全兼容 L1 的基础上，于 `memory_data/memory.db` 落地 5 张表（`memory_facts` + `vec_memory_facts` + `fts_memory_facts` + `memory_meta` + `memory_schema_comments`），用本机 Ollama `bge-m3` 实现 **`sqlite-vec` + `FTS5` + `RRF` 混合检索**与距离阈值过滤；对话前自动预召回高相关记忆注入上下文，并在原有 MCP Server 上追加 `search_memories`（混合主动查）与 `save_memory`（余弦去重存卡片），缺依赖或 Ollama 离线时自动降级纯 FTS5。
    - **核心入口**：`src/etl_agent/memory/{ollama_client.py, vector_store.py, tools.py}`，开关平滑扩展为 `ETL_MEMORY_MODE=off|l1|l2`。
+7. **第三层长期记忆 L3-1（后台异步小模型自动提炼 + 飞书富文本修复，PR #19）**
+   - **一句话本质**：在 L2 混合检索底座之上新增单守护线程异步队列 `AsyncFactExtractor`，每轮对话结束后非阻塞投递问答（前置过滤寒暄/指令），后台默认调用 Google Gemini **`gemini-3.5-flash-lite`**（无 Key 时自动回退本机 Ollama `qwen2.5:3b`）抽取 0~3 条干净原子事实，并复用 L2 `save_memory_fact()` 完成 `bge-m3` 向量化与精确/余弦去重，实现“无感自动记忆”。
+   - **核心入口**：`src/etl_agent/memory/{extractor.py, ollama_client.py, vector_store.py}`，开关平滑扩展为 `ETL_MEMORY_MODE=off|l1|l2|l3`。
 
 ---
 
@@ -63,7 +66,7 @@
 - [x] **L2-5：提交 PR 合并至 `main` 并验收云端 CI/CD**（附 `memory_schema_comments` 中文表/字段注释字典与 DDL 行内注释）
 
 ### 第三层（L3）：自动化记忆提炼、多人隔离与定期治理
-- [ ] **L3-1：后台异步小模型自动提炼**（本机 Ollama `qwen2.5:3b` 守护队列，每轮对话后非阻塞抽取原子事实落盘 L2，不卡主对话）
+- [x] **L3-1：后台异步小模型自动提炼**（`src/etl_agent/memory/extractor.py` + `ollama_client.py`，优先调用 `gemini-3.5-flash-lite`、无 Key 自动回退本机 Ollama `qwen2.5:3b`，前置过滤寒暄、每轮对话后非阻塞抽取 0~3 条原子事实落盘 L2 并去重，开关扩至 `ETL_MEMORY_MODE=off|l1|l2|l3`）
 - [ ] **L3-2：多人 `RunContext.user_id` 隔离（DIM 维表）**（飞书提取真实 `open_id` 旁路注入，按人隔离画像与私有记忆，群聊不串味）
 - [ ] **L3-3：定期记忆整理与去重（Memory Sleep）**（类似数仓 T+1 Merge/Dedup，合并相似或过期记忆卡片）
 

@@ -27,17 +27,20 @@ from etl_agent.memory.base import ChatLogEntry, MemoryStore
 DEFAULT_MEMORY_DATA_DIR = PROJECT_ROOT / "memory_data"
 _OFF_MODES = {"off", "none", "0", "false", "v0", "disabled"}
 _L1_MODES = {"l1", "file", "v1"}
+_L2_MODES = {"l2", "hybrid", "v2"}
 
 
 def resolve_memory_mode(mode: Optional[str] = None) -> str:
-    """解析长期记忆模式开关（ETL_MEMORY_MODE: off / l1 / l2，默认 l2）。"""
-    raw = mode if mode is not None else os.environ.get("ETL_MEMORY_MODE", "l2")
-    normalized = str(raw or "l2").strip().lower()
+    """解析长期记忆模式开关（ETL_MEMORY_MODE: off / l1 / l2 / l3，默认 l3）。"""
+    raw = mode if mode is not None else os.environ.get("ETL_MEMORY_MODE", "l3")
+    normalized = str(raw or "l3").strip().lower()
     if normalized in _OFF_MODES:
         return "off"
     if normalized in _L1_MODES:
         return "l1"
-    return "l2"
+    if normalized in _L2_MODES:
+        return "l2"
+    return "l3"
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MAX_PROFILE_NOTE_LEN = 300
 _MAX_SEARCH_LIMIT = 20
@@ -269,10 +272,10 @@ def get_default_memory_store(
     data_dir: Optional[Path] = None,
     mode: Optional[str] = None,
 ) -> MemoryStore:
-    """按记忆模式获取默认存储实例（l2 返回 HybridMemoryStore，l1 返回 FileMemoryStore）。"""
+    """按记忆模式获取默认存储实例（l3=混合检索+异步提炼，l2=混合检索，l1=纯文件）。"""
     resolved = resolve_memory_mode(mode)
-    if resolved == "l2":
+    if resolved in ("l2", "l3"):
         from etl_agent.memory.vector_store import HybridMemoryStore
 
-        return HybridMemoryStore(data_dir=data_dir)
+        return HybridMemoryStore(data_dir=data_dir, auto_extract=(resolved == "l3"))
     return FileMemoryStore(data_dir=data_dir)

@@ -239,6 +239,15 @@ class DEAgentRunner:
                     )
                 except Exception as exc:
                     print(f"  [DE Memory] 归档日志写入失败（不影响正常回复）: {exc}", flush=True)
+                try:
+                    self.memory_store.schedule_fact_extraction(
+                        agent="de",
+                        session_id=session_id,
+                        user_text=message,
+                        assistant_text=result.text,
+                    )
+                except Exception as exc:
+                    print(f"  [DE Memory] 异步提炼投递失败（不影响正常回复）: {exc}", flush=True)
             return {
                 "ok": True,
                 "session_id": session_id,
@@ -269,6 +278,8 @@ class DEAgentRunner:
                     await sess.agent.__aexit__(None, None, None)
             except Exception:
                 pass
+        if self.memory_store is not None:
+            self.memory_store.close()
 
 
 DE_WEB_UI_HTML = r"""<!DOCTYPE html>

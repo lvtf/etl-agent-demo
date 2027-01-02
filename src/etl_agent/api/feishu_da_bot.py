@@ -22,7 +22,12 @@ from etl_agent.runtime.acp_backend import (
     normalize_model_name,
     resolve_agent_backend,
 )
-from etl_agent.api.feishu_adapter import build_feishu_card_reply, clean_feishu_text, route_da_command
+from etl_agent.api.feishu_adapter import (
+    build_feishu_card_reply,
+    clean_feishu_text,
+    extract_feishu_message_text,
+    route_da_command,
+)
 
 DEFAULT_DA_URL = "http://127.0.0.1:8002"
 
@@ -230,24 +235,17 @@ def _run_da_bot_forever(
         message_id = msg.message_id or ""
         if not dedup.mark_if_new(message_id):
             return
-        if msg.message_type != "text":
+        cleaned = extract_feishu_message_text(msg.message_type or "", msg.content or "")
+        if cleaned is None:
             bg_runner.submit(
                 asyncio.to_thread(
                     _reply_text,
                     api_client,
                     message_id,
-                    "目前仅支持文字消息，例如：你好 / /models / 2026-12-19 的 GMV 是多少",
+                    "目前仅支持文字或富文本消息，例如：你好 / /models / 2026-12-19 的 GMV 是多少",
                 )
             )
             return
-
-        raw_text = ""
-        try:
-            raw_text = str(json.loads(msg.content or "{}").get("text", ""))
-        except json.JSONDecodeError:
-            raw_text = str(msg.content or "")
-
-        cleaned = clean_feishu_text(raw_text)
         if not cleaned:
             return
         session_id = f"feishu-da-{msg.chat_id or 'default'}"
