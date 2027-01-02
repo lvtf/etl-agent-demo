@@ -115,3 +115,21 @@ class MemoryStore(ABC):
         """按语义 + 关键词混合检索记忆条目（L1 默认返回空列表）。"""
         _ = (query, scope, top_k, max_distance)
         return []
+
+    # ------------------------------------------------------------------
+    # L3 可选扩展能力（后台异步小模型自动提炼，默认空实现）
+    # ------------------------------------------------------------------
+    def schedule_fact_extraction(
+        self,
+        agent: str,
+        session_id: str,
+        user_text: str,
+        assistant_text: str,
+    ) -> bool:
+        """非阻塞投递本轮问答到后台异步提炼队列（L1/L2 默认不启用，返回 False）。"""
+        _ = (agent, session_id, user_text, assistant_text)
+        return False
+
+    def close(self) -> None:
+        """释放可选后台线程或连接资源（默认无操作）。"""
+        return None

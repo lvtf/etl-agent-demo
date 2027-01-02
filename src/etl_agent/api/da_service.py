@@ -243,6 +243,15 @@ class DAAgentRunner:
                     )
                 except Exception as exc:
                     print(f"  [DA Memory] 归档日志写入失败（不影响正常回复）: {exc}", flush=True)
+                try:
+                    self.memory_store.schedule_fact_extraction(
+                        agent="da",
+                        session_id=session_id,
+                        user_text=question,
+                        assistant_text=result.text,
+                    )
+                except Exception as exc:
+                    print(f"  [DA Memory] 异步提炼投递失败（不影响正常回复）: {exc}", flush=True)
             return {
                 "ok": True,
                 "session_id": session_id,
@@ -274,6 +283,8 @@ class DAAgentRunner:
                     await sess.agent.__aexit__(None, None, None)
             except Exception:
                 pass
+        if self.memory_store is not None:
+            self.memory_store.close()
 
 
 DA_WEB_UI_HTML = r"""<!DOCTYPE html>

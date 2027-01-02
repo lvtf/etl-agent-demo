@@ -26,6 +26,11 @@
    - 将“语义 + FTS5 混合检索底座（L2）”与“后台小模型异步提炼 + 多人隔离（L3）”解耦，降低单次迭代复杂度；
    - `bge-m3` 中文跨词强相关命中的余弦距离实测集中在 `0.36 ~ 0.48`，默认阈值设为 `ETL_MEMORY_MAX_DISTANCE=0.55`（避免死卡 `0.30` 误杀正常跨词召回）；
    - `HybridMemoryStore` 继承 `FileMemoryStore`，在无 `sqlite-vec` 或 Ollama 离线环境下自动降级纯 `FTS5`，确保 CI 与离线环境零报错；预召回仅附加在本轮发给模型的 Prompt 中，不污染落盘 ODS 日志的原始提问。
+7. **L3-1 后台异步提炼取舍（单守护线程队列 + 前置廉价过滤 + 故障隔离）**
+   - 对话后提炼走有界队列（`maxsize=64`）+ 单后台守护线程，主线程微秒级 `enqueue()` 立刻返回，绝不拖慢飞书/Web 回复；
+   - 前置廉价规则先过滤“你好/谢谢/斜杠指令”等无价值轮次，避免无谓消耗云端或本机算力；
+   - 提炼通道支持 `ETL_MEMORY_EXTRACT_PROVIDER=auto|gemini|ollama`：有 `GEMINI_API_KEY` 时默认走云端 **`gemini-3.5-flash-lite`**（秒出 JSON、不占本机 CPU），无 Key 时自动回退本机 Ollama `qwen2.5:3b`；
+   - 提炼结果复用 L2 `save_memory_fact()` 的精确与余弦（`< 0.12`）去重，且延迟启动后台线程（仅 `ETL_MEMORY_MODE=l3` 时启用）。
 
 ---
 

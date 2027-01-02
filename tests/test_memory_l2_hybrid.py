@@ -56,7 +56,8 @@ class TestHybridMemoryStoreL2(unittest.TestCase):
         self.assertEqual(resolve_memory_mode("v0"), "off")
         self.assertEqual(resolve_memory_mode("l1"), "l1")
         self.assertEqual(resolve_memory_mode("l2"), "l2")
-        self.assertEqual(resolve_memory_mode(""), "l2")
+        self.assertEqual(resolve_memory_mode("l3"), "l3")
+        self.assertEqual(resolve_memory_mode(""), "l3")
 
         l1_store = get_default_memory_store(data_dir=self.data_dir, mode="l1")
         l2_store = get_default_memory_store(data_dir=self.data_dir, mode="l2")

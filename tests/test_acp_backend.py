@@ -17,6 +17,7 @@ if _SRC_DIR not in sys.path:
 from etl_agent.api.feishu_adapter import (
     build_feishu_card_reply,
     clean_feishu_text,
+    extract_feishu_message_text,
     route_da_command,
     route_de_command,
 )
@@ -246,6 +247,37 @@ class TestACPBackendLogic(unittest.TestCase):
         append_trace(sink, "read_metrics_catalog", {}, "ok")
         self.assertEqual(len(sink), 1)
         self.assertEqual(sink[0]["tool"], "read_metrics_catalog")
+
+    def test_extract_feishu_message_text_supports_text_and_rich_post(self) -> None:
+        # 1) 普通 text 消息
+        self.assertEqual(
+            extract_feishu_message_text("text", json.dumps({"text": "@_user_1 查下 GMV"}, ensure_ascii=False)),
+            "查下 GMV",
+        )
+        # 2) 飞书粘贴行内代码生成的 post 富文本（平铺结构）
+        post_flat = json.dumps(
+            {
+                "title": "",
+                "content": [
+                    [{"tag": "at", "user_id": "ou_1"}, {"tag": "text", "text": "顺便同步一下，不要 INNER JOIN"}]
+                ],
+            },
+            ensure_ascii=False,
+        )
+        self.assertEqual(extract_feishu_message_text("post", post_flat), "顺便同步一下，不要 INNER JOIN")
+        # 3) 带 zh_cn 语言键的 post 富文本
+        post_i18n = json.dumps(
+            {
+                "zh_cn": {
+                    "title": "渠道口径",
+                    "content": [[{"tag": "text", "text": "必须用 LEFT JOIN"}]],
+                }
+            },
+            ensure_ascii=False,
+        )
+        self.assertEqual(extract_feishu_message_text("post", post_i18n), "渠道口径\n必须用 LEFT JOIN")
+        # 4) 图片等不支持类型返回 None
+        self.assertIsNone(extract_feishu_message_text("image", "{}"))
 
 
 @unittest.skipUnless(HAS_FASTAPI, "系统 Python 未安装 fastapi/httpx，跳过服务接口测试")

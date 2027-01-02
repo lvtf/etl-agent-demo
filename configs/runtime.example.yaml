@@ -22,9 +22,11 @@ services:
     port: 8002
 
 memory:
-  mode: "l2"                     # off | l1 | l2
+  mode: "l3"                     # off | l1 | l2 | l3
   data_dir: "memory_data"        # 本地个人记忆落盘目录（已加入 .gitignore）
   ollama_base_url: "http://127.0.0.1:11434"
   embed_model: "bge-m3"
+  extract_provider: "auto"       # auto (有 GEMINI_API_KEY 走 gemini，否则回退 ollama) | gemini | ollama
+  extract_model: "gemini-3.5-flash-lite"  # L3-1 后台异步提炼轻量模型（Ollama 回退 qwen2.5:3b）
   max_distance: 0.55             # 余弦距离阈值（越小越相似，默认 <= 0.55 放行）
   rrf_k: 60

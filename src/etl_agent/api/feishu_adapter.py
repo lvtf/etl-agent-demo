@@ -10,8 +10,9 @@
        - 其余自然语言（日常聊天 / 问清洗逻辑 / ETL 质量检查）-> `POST :8001/api/chat`
 """
 
+import json
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 _MENTION_PATTERN = re.compile(r"@_user_\d+\s*")
 
@@ -20,6 +21,65 @@ def clean_feishu_text(raw_text: str) -> str:
     """移除飞书群聊消息中类似 `@_user_1` 的 @机器人 占位符并裁剪空白。"""
     cleaned = _MENTION_PATTERN.sub("", raw_text or "")
     return cleaned.strip()
+
+
+def extract_feishu_message_text(message_type: str, raw_content: str) -> Optional[str]:
+    """统一提取飞书 `text` 与 `post`（富文本/行内代码/加粗粘贴）消息中的纯文本。
+
+    返回 None 表示不支持的消息类型（如图片、语音、文件等）。
+    """
+    msg_type = str(message_type or "").strip().lower()
+    if msg_type == "text":
+        try:
+            payload = json.loads(raw_content or "{}")
+            text = str(payload.get("text", "")) if isinstance(payload, dict) else str(raw_content or "")
+        except json.JSONDecodeError:
+            text = str(raw_content or "")
+        return clean_feishu_text(text)
+
+    if msg_type == "post":
+        try:
+            payload = json.loads(raw_content or "{}")
+        except json.JSONDecodeError:
+            return clean_feishu_text(str(raw_content or ""))
+        if not isinstance(payload, dict):
+            return ""
+
+        # 兼容两种飞书 post 结构：平铺 {"title": ..., "content": [[...]]} 或带语言键 {"zh_cn": {...}}
+        body: Dict[str, Any] = payload
+        if "content" not in body:
+            for val in payload.values():
+                if isinstance(val, dict) and "content" in val:
+                    body = val
+                    break
+
+        lines: List[str] = []
+        title = str(body.get("title", "")).strip()
+        if title:
+            lines.append(title)
+
+        paragraphs = body.get("content", [])
+        if isinstance(paragraphs, list):
+            for para in paragraphs:
+                if not isinstance(para, list):
+                    continue
+                parts: List[str] = []
+                for elem in para:
+                    if not isinstance(elem, dict):
+                        continue
+                    tag = str(elem.get("tag", "")).lower()
+                    if tag == "at":
+                        continue
+                    piece = elem.get("text")
+                    if piece is not None:
+                        parts.append(str(piece))
+                line = "".join(parts).strip()
+                if line:
+                    lines.append(line)
+
+        return clean_feishu_text("\n".join(lines))
+
+    return None
 
 
 def _parse_model_command(cleaned: str, lowered: str) -> Dict[str, Any]:

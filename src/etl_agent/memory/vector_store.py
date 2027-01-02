@@ -112,6 +112,9 @@ class HybridMemoryStore(FileMemoryStore):
         embed_model: Optional[str] = None,
         max_distance: Optional[float] = None,
         enable_vector: bool = True,
+        auto_extract: bool = False,
+        extract_fn: Optional[Callable[[str, str, str], List[Dict[str, Any]]]] = None,
+        extract_model: Optional[str] = None,
     ) -> None:
         super().__init__(data_dir=data_dir)
         self.db_path = Path(db_path).resolve() if db_path is not None else (self.data_dir / "memory.db")
@@ -121,6 +124,11 @@ class HybridMemoryStore(FileMemoryStore):
         )
         self.max_distance = float(max_distance) if max_distance is not None else get_default_max_distance()
         self._enable_vector = bool(enable_vector and HAS_SQLITE_VEC)
+        self.auto_extract = bool(auto_extract)
+        self._extract_fn = extract_fn
+        self._extract_model = extract_model
+        self._extractor: Any = None
+        self._extractor_lock = threading.Lock()
         self._db_lock = threading.Lock()
         self._init_base_tables()
 
@@ -589,3 +597,62 @@ class HybridMemoryStore(FileMemoryStore):
                 return int(row["cnt"]) if row is not None else 0
             finally:
                 conn.close()
+
+    # ------------------------------------------------------------------
+    # L3-1：后台异步小模型自动提炼（仅 auto_extract=True 时延迟启动守护线程）
+    # ------------------------------------------------------------------
+    def _get_or_start_extractor(self) -> Any:
+        if not self.auto_extract:
+            return None
+        with self._extractor_lock:
+            if self._extractor is None:
+                from etl_agent.memory.extractor import AsyncFactExtractor
+
+                self._extractor = AsyncFactExtractor(
+                    memory_store=self,
+                    extract_fn=self._extract_fn,
+                    extract_model=self._extract_model,
+                )
+            return self._extractor
+
+    def schedule_fact_extraction(
+        self,
+        agent: str,
+        session_id: str,
+        user_text: str,
+        assistant_text: str,
+    ) -> bool:
+        """非阻塞投递本轮问答到后台异步提炼队列（L2 模式下直接返回 False）。"""
+        extractor = self._get_or_start_extractor()
+        if extractor is None:
+            return False
+        return bool(
+            extractor.enqueue(
+                agent=agent,
+                session_id=session_id,
+                user_text=user_text,
+                assistant_text=assistant_text,
+            )
+        )
+
+    def wait_extraction_idle(self, timeout_sec: float = 5.0) -> bool:
+        """等待后台异步提炼队列清空（供单测与优雅停机使用）。"""
+        with self._extractor_lock:
+            extractor = self._extractor
+        if extractor is None:
+            return True
+        return bool(extractor.wait_idle(timeout_sec=timeout_sec))
+
+    def get_extraction_stats(self) -> Dict[str, int]:
+        with self._extractor_lock:
+            extractor = self._extractor
+        if extractor is None:
+            return {}
+        return dict(extractor.get_stats())
+
+    def close(self) -> None:
+        with self._extractor_lock:
+            extractor = self._extractor
+            self._extractor = None
+        if extractor is not None:
+            extractor.close()
